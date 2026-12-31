@@ -22,7 +22,7 @@ from backend.config import Settings, get_settings
 from backend.db import Database
 from backend.gmail_service import scan_sent_followups, sync_gmail_triage
 from backend.scheduler import create_scheduler, hydrate_and_recover
-from backend.state_machine import clean_oled_text, compute_display_state
+from backend.state_machine import clean_oled_text, compute_display_state, get_active_screen_override
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 
@@ -65,6 +65,11 @@ class SettingsUpdateRequest(BaseModel):
 class MoodRequest(BaseModel):
     mood: str = Field(pattern="^(neutral|happy|tired|surprised|love|angry|sleepy)$")
     seconds: int = Field(default=30, ge=5, le=600)
+
+
+class ScreenOverrideRequest(BaseModel):
+    screen: str = Field(pattern="^(auto|clock|plan|focus|mail|weather)$")
+    seconds: int = Field(default=300, ge=15, le=3600)
 
 
 class CaptureRequest(BaseModel):
@@ -161,9 +166,12 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
         tz = ZoneInfo(settings.timezone)
         local_time = datetime.fromtimestamp(now_ts, tz=tz).strftime("%H:%M")
+        active_screen, screen_ttl = get_active_screen_override(db, now_ts)
         return {
             "local_time": local_time,
             "display": display,
+            "screen_override": active_screen,
+            "screen_override_ttl": screen_ttl,
             "focus": focus_payload,
             "stats": db.get_daily_stats(now_ts),
             "next_event": db.get_next_calendar_event(now_ts),
@@ -267,6 +275,18 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         now_ts = int(time.time())
         db.set_setting("mood_override", {"mood": body.mood, "expires_at": now_ts + body.seconds}, now_ts)
         return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
+
+    @app.post("/api/screen", dependencies=[Depends(require_nova_key)])
+    async def set_screen_override(body: ScreenOverrideRequest) -> dict[str, Any]:
+        now_ts = int(time.time())
+        if body.screen == "auto":
+            db.set_setting("screen_override", None, now_ts)
+        else:
+            db.set_setting("screen_override", {"screen": body.screen, "expires_at": now_ts + body.seconds}, now_ts)
+        return {
+            "screen": body.screen,
+            "display": compute_display_state(db, settings, now_ts),
+        }
 
     @app.post("/api/capture", dependencies=[Depends(require_nova_key)])
     async def capture_note(body: CaptureRequest) -> dict[str, Any]:

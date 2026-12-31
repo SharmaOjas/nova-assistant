@@ -173,3 +173,30 @@ def test_traffic_leave_now_and_weather_alerts_dedupe(tmp_path):
     assert "CLEAR NIGHT SKY" in titles
     assert all(len(a["title"]) <= OLED_MAX_CHARS and len(a["subtitle"]) <= OLED_MAX_CHARS for a in alerts)
     db.close()
+
+
+def test_manual_screen_override_modes_and_auto_clear(tmp_path):
+    settings = make_settings(tmp_path)
+    app = create_app(settings)
+    hdr = {"X-Nova-Key": "test-secret-key"}
+
+    with TestClient(app) as client:
+        assert client.post("/api/screen", json={"screen": "clock"}).status_code == 401
+
+        for scr in ("clock", "plan", "focus", "mail", "weather"):
+            r = client.post("/api/screen", json={"screen": scr, "seconds": 300}, headers=hdr)
+            assert r.status_code == 200
+            d = r.json()["display"]
+            assert d["priority"] == 75
+            assert len(d["title"]) <= OLED_MAX_CHARS
+            assert len(d["subtitle"]) <= OLED_MAX_CHARS
+            assert client.get("/api/state", headers=hdr).json()["screen_override"] == scr
+
+        # Urgent interrupt (priority 90) still takes precedence over manual override (priority 75)
+        client.post("/api/alerts", json={"title": "DOORBELL", "subtitle": "CHECK FRONT"}, headers=hdr)
+        assert client.get("/api/display", headers=hdr).json()["title"] == "DOORBELL"
+
+        # Eyes (Auto) clears the override cleanly
+        r_auto = client.post("/api/screen", json={"screen": "auto"}, headers=hdr)
+        assert r_auto.status_code == 200
+        assert client.get("/api/state", headers=hdr).json()["screen_override"] == "auto"

@@ -74,6 +74,11 @@
   </div>
 
   <div class="card">
+    <h2>Manual Screen Override <span id="screenTtl" class="muted"></span></h2>
+    <div class="grid3" id="screenBar"></div>
+  </div>
+
+  <div class="card">
     <h2>OLED Screen <span id="modeBadge">-</span></h2>
     <div class="oled-preview">
       <div class="oled-title" id="oledTitle">EYES · HAPPY</div>
@@ -169,6 +174,7 @@
   <script>
     const $ = id => document.getElementById(id);
     const MOODS = [['happy','Happy'],['love','Love'],['surprised','Wow'],['tired','Tired'],['angry','Focused'],['sleepy','Sleepy']];
+    const SCREENS = [['auto','Eyes (Auto)'],['clock','Clock'],['plan','Plan'],['focus','Focus'],['mail','Mail'],['weather','Weather']];
     let fmin = 25, S = null, syncedAt = 0, loaded = false;
 
     const getKey = () => localStorage.getItem('nova_api_key') || '';
@@ -207,6 +213,14 @@
       b.dataset.k = k;
       b.onclick = () => api('/api/mood', { method: 'POST', body: JSON.stringify({ mood: k, seconds: 30 }) }).then(refresh);
       $('moods').appendChild(b);
+    }
+
+    for (const [k, label] of SCREENS) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.dataset.s = k;
+      b.onclick = () => api('/api/screen', { method: 'POST', body: JSON.stringify({ screen: k, seconds: 300 }) }).then(refresh);
+      $('screenBar').appendChild(b);
     }
 
     for (let h = 0; h < 24; h++) {
@@ -287,6 +301,10 @@
       $('modeBadge').textContent = `${d.mode.toUpperCase()} · P${d.priority}`;
       $('oledTitle').textContent = d.title || `${d.mode.toUpperCase()} · ${d.mood.toUpperCase()}`;
       $('oledSub').textContent = d.subtitle || `mood=${d.mood} · icon=${d.icon}`;
+
+      const ov = s.screen_override || 'auto';
+      for (const b of $('screenBar').children) b.classList.toggle('on', b.dataset.s === ov);
+      $('screenTtl').textContent = ov === 'auto' ? 'Auto' : `${Math.ceil((s.screen_override_ttl || 0) / 60)}m left`;
 
       const f = s.focus;
       $('fphase').textContent = !f ? 'ready' : f.paused ? 'paused' : f.phase;

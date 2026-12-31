@@ -29,6 +29,151 @@ def is_night_hour(hour: int, start_hour: int, end_hour: int) -> bool:
     return hour >= start_hour or hour < end_hour
 
 
+def get_active_screen_override(db: Database, now_ts: int | None = None) -> tuple[str, int]:
+    """Return (screen_name, remaining_ttl_sec) or ('auto', 0) if inactive/expired."""
+    ts = now_ts or int(time.time())
+    ov = db.get_setting("screen_override")
+    if isinstance(ov, dict) and int(ov.get("expires_at", 0)) > ts:
+        screen = str(ov.get("screen", "auto"))
+        if screen in {"clock", "plan", "focus", "mail", "weather"}:
+            return screen, int(ov["expires_at"]) - ts
+    return "auto", 0
+
+
+def _render_focus_payload(db: Database, focus: dict[str, Any], ts: int, priority: int) -> dict[str, Any]:
+    is_break = focus["phase"] == "break"
+    if focus["paused_at"] is not None:
+        rem = max(0, int(focus["remaining_sec"] or 0))
+        mm, ss = divmod(rem, 60)
+        return {
+            "mode": "focus",
+            "mood": "neutral",
+            "icon": "pause",
+            "title": clean_oled_text(f"PAUSED {mm:02d}:{ss:02d}"),
+            "subtitle": clean_oled_text(focus["task"]),
+            "priority": priority,
+            "ttl_seconds": 30,
+        }
+    rem = max(1, int(focus["ends_at"]) - ts)
+    mm, ss = divmod(rem, 60)
+    label = "BREAK" if is_break else "FOCUS"
+    mood = "happy" if is_break else "angry"
+    return {
+        "mode": "focus",
+        "mood": mood,
+        "icon": "timer",
+        "title": clean_oled_text(f"{mm:02d}:{ss:02d} {label}"),
+        "subtitle": clean_oled_text("Break time" if is_break else focus["task"]),
+        "priority": priority,
+        "ttl_seconds": rem,
+    }
+
+
+def _render_screen_override(
+    db: Database, settings: Settings, screen: str, rem_override: int, ts: int
+) -> dict[str, Any]:
+    ttl = max(5, min(60, rem_override))
+    tz = ZoneInfo(settings.timezone)
+    dt = datetime.fromtimestamp(ts, tz=tz)
+
+    if screen == "clock":
+        hour_12 = dt.strftime("%I").lstrip("0") or "12"
+        return {
+            "mode": "clock",
+            "mood": "neutral",
+            "icon": "timer",
+            "title": clean_oled_text(f"{hour_12}:{dt.strftime('%M %p')}"),
+            "subtitle": clean_oled_text(dt.strftime("%a %d %b").upper()),
+            "priority": 75,
+            "ttl_seconds": ttl,
+        }
+
+    if screen == "plan":
+        ev = db.get_next_calendar_event(ts)
+        if not ev:
+            return {
+                "mode": "plan",
+                "mood": "neutral",
+                "icon": "calendar",
+                "title": "NEXT UP",
+                "subtitle": "NOTHING PLANNED",
+                "priority": 75,
+                "ttl_seconds": ttl,
+            }
+        start_ts = int(ev["start_ts"])
+        if start_ts > ts:
+            mins = max(1, (start_ts - ts + 59) // 60)
+            title = f"IN {mins}M" if mins < 60 else f"IN {mins // 60}H{mins % 60:02d}M"
+        else:
+            title = "NOW"
+        return {
+            "mode": "plan",
+            "mood": "neutral",
+            "icon": "calendar",
+            "title": clean_oled_text(title),
+            "subtitle": clean_oled_text(ev["title"]),
+            "priority": 75,
+            "ttl_seconds": ttl,
+        }
+
+    if screen == "focus":
+        focus = db.get_active_focus()
+        if focus:
+            payload = _render_focus_payload(db, focus, ts, priority=75)
+            payload["ttl_seconds"] = min(int(payload["ttl_seconds"]), rem_override)
+            return payload
+        stats = db.get_daily_stats(ts)
+        return {
+            "mode": "focus",
+            "mood": "angry",
+            "icon": "timer",
+            "title": clean_oled_text(f"{stats['focus_minutes']}M TODAY"),
+            "subtitle": clean_oled_text(f"{stats['sessions_completed']} SESS {stats['streak_days']}D STRK"),
+            "priority": 75,
+            "ttl_seconds": ttl,
+        }
+
+    if screen == "mail":
+        ready = db.count_ready_drafts()
+        mails = db.list_mail_items(limit=1)
+        if ready > 0:
+            title = f"{ready} DRAFTS READY"
+            sub = mails[0]["subject"] if mails else "CHECK GMAIL DRAFTS"
+        elif mails:
+            title = mails[0]["sender"].split("<")[0].strip() or "INBOX"
+            sub = mails[0]["subject"]
+        else:
+            title = "INBOX CLEAR"
+            sub = "NO TRIAGED MAIL"
+        return {
+            "mode": "mail",
+            "mood": "neutral",
+            "icon": "mail",
+            "title": clean_oled_text(title),
+            "subtitle": clean_oled_text(sub),
+            "priority": 75,
+            "ttl_seconds": ttl,
+        }
+
+    # screen == "weather"
+    w = db.get_setting("latest_weather")
+    if isinstance(w, dict):
+        title = f"RAIN {w.get('rain_prob_2h', 0)}% CLD {w.get('cloud_cover', 0)}%"
+        sub = f"VIS {w.get('visibility_km', 0)} KM"
+    else:
+        title = "WEATHER"
+        sub = "PRESS CHECK IN WEB"
+    return {
+        "mode": "weather",
+        "mood": "neutral",
+        "icon": "moon" if dt.hour >= 19 or dt.hour < 6 else "bell",
+        "title": clean_oled_text(title),
+        "subtitle": clean_oled_text(sub),
+        "priority": 75,
+        "ttl_seconds": ttl,
+    }
+
+
 def compute_display_state(
     db: Database, settings: Settings, now_ts: int | None = None
 ) -> dict[str, Any]:
@@ -52,35 +197,15 @@ def compute_display_state(
             "ttl_seconds": rem,
         }
 
+    # 1.5. Manual screen override from web UI (Priority 75, temporary TTL)
+    override_screen, rem_override = get_active_screen_override(db, ts)
+    if override_screen != "auto":
+        return _render_screen_override(db, settings, override_screen, rem_override, ts)
+
     # 2. Active Focus / Break session (Priority 55-60)
     focus = db.get_active_focus()
     if focus:
-        is_break = focus["phase"] == "break"
-        if focus["paused_at"] is not None:
-            rem = max(0, int(focus["remaining_sec"] or 0))
-            mm, ss = divmod(rem, 60)
-            return {
-                "mode": "focus",
-                "mood": "neutral",
-                "icon": "pause",
-                "title": clean_oled_text(f"PAUSED {mm:02d}:{ss:02d}"),
-                "subtitle": clean_oled_text(focus["task"]),
-                "priority": 55,
-                "ttl_seconds": 30,
-            }
-        rem = max(1, int(focus["ends_at"]) - ts)
-        mm, ss = divmod(rem, 60)
-        label = "BREAK" if is_break else "FOCUS"
-        mood = "happy" if is_break else "angry"
-        return {
-            "mode": "focus",
-            "mood": mood,
-            "icon": "timer",
-            "title": clean_oled_text(f"{mm:02d}:{ss:02d} {label}"),
-            "subtitle": clean_oled_text("Break time" if is_break else focus["task"]),
-            "priority": 60,
-            "ttl_seconds": rem,
-        }
+        return _render_focus_payload(db, focus, ts, priority=55 if focus["paused_at"] is not None else 60)
 
     # 3. Medium-priority notifications (priority >= 45)
     medium = db.get_active_alerts(min_priority=45, now_ts=ts)
