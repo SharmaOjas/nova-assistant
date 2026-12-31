@@ -168,7 +168,7 @@ def _row_to_dict(cursor: Any) -> dict[str, Any] | None:
 
 
 class Database:
-    """Thread-safe Turso/libSQL repository with automatic reconnect on transient remote drops."""
+    """Thread-safe Turso/libSQL repository with automatic reconnect and read-through cache."""
 
     def __init__(self, url: str, auth_token: str = "", timezone: str = "Asia/Kolkata") -> None:
         self.url = url or ":memory:"
@@ -176,6 +176,33 @@ class Database:
         self.tz = ZoneInfo(timezone)
         self._lock = threading.RLock()
         self._conn = self._connect()
+        self._cache: dict[str, tuple[float, Any]] = {}
+        self._cache_ttl = 15.0
+
+    _MISS = object()
+
+    def _cache_get(self, key: str) -> Any:
+        entry = self._cache.get(key)
+        if entry is None:
+            return self._MISS
+        ts, val = entry
+        if (time.monotonic() - ts) >= self._cache_ttl:
+            self._cache.pop(key, None)
+            return self._MISS
+        return val
+
+    def _cache_set(self, key: str, val: Any) -> Any:
+        self._cache[key] = (time.monotonic(), val)
+        return val
+
+    def _cache_del(self, *keys: str) -> None:
+        for k in keys:
+            self._cache.pop(k, None)
+
+    def _cache_del_prefix(self, prefix: str) -> None:
+        for k in list(self._cache.keys()):
+            if k.startswith(prefix):
+                self._cache.pop(k, None)
 
     def _connect(self) -> Any:
         is_remote = self.url.startswith(("libsql://", "https://", "http://"))
@@ -232,34 +259,50 @@ class Database:
 
     # ---- Settings ----
 
+    def _all_settings(self) -> dict[str, Any]:
+        with self._lock:
+            cached = self._cache_get("settings")
+            if cached is not self._MISS:
+                return cached
+            cur = self._execute("SELECT key, value_json FROM app_settings")
+            data = {row["key"]: json.loads(row["value_json"]) for row in _rows_to_dicts(cur)}
+            return self._cache_set("settings", data)
+
     def get_setting(self, key: str, default: Any = None) -> Any:
-        cur = self._execute("SELECT value_json FROM app_settings WHERE key = ?", (key,))
-        row = _row_to_dict(cur)
-        if not row:
-            return default
-        return json.loads(row["value_json"])
+        return self._all_settings().get(key, default)
 
     def set_setting(self, key: str, value: Any, now_ts: int | None = None) -> None:
         ts = now_ts or int(time.time())
-        self._execute(
-            """
-            INSERT INTO app_settings (key, value_json, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET
-                value_json = excluded.value_json,
-                updated_at = excluded.updated_at
-            """,
-            (key, json.dumps(value), ts),
-            commit=True,
-        )
+        with self._lock:
+            self._execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (key, json.dumps(value), ts),
+                commit=True,
+            )
+            cached = self._cache_get("settings")
+            if cached is not self._MISS:
+                cached[key] = value
+                self._cache_set("settings", cached)
 
     # ---- Focus sessions & daily stats ----
 
     def get_active_focus(self) -> dict[str, Any] | None:
-        cur = self._execute(
-            "SELECT * FROM focus_sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1"
-        )
-        return _row_to_dict(cur)
+        with self._lock:
+            cached = self._cache_get("active_focus")
+            if cached is not self._MISS:
+                return dict(cached) if cached else None
+            cur = self._execute(
+                "SELECT * FROM focus_sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1"
+            )
+            row = _row_to_dict(cur)
+            self._cache_set("active_focus", row)
+            return dict(row) if row else None
 
     def start_focus(
         self,
@@ -291,7 +334,8 @@ class Database:
                 self._execute("SELECT * FROM focus_sessions WHERE id = ?", (session_id,))
             )
             assert row is not None
-            return row
+            self._cache_set("active_focus", row)
+            return dict(row)
 
     def pause_or_resume_focus(self, now_ts: int | None = None) -> dict[str, Any] | None:
         ts = now_ts or int(time.time())
@@ -313,6 +357,7 @@ class Database:
                     (ts + rem, session["id"]),
                     commit=True,
                 )
+            self._cache_del("active_focus")
             return self.get_active_focus()
 
     def stop_focus(self, now_ts: int | None = None) -> dict[str, Any] | None:
@@ -335,6 +380,7 @@ class Database:
                 (session["id"],),
                 commit=True,
             )
+            self._cache_set("active_focus", None)
             return session
 
     def _add_focus_progress(
@@ -378,10 +424,14 @@ class Database:
                 (today_str, minutes, 1 if completed_session else 0, streak, ts),
                 commit=True,
             )
+        self._cache_del(f"daily_stats:{today_str}")
 
     def complete_expired_focus_sessions(self, now_ts: int | None = None) -> list[dict[str, Any]]:
         ts = now_ts or int(time.time())
         with self._lock:
+            active = self.get_active_focus()
+            if not active or active["paused_at"] is not None or int(active["ends_at"]) > ts:
+                return []
             cur = self._execute(
                 """
                 SELECT * FROM focus_sessions
@@ -425,32 +475,39 @@ class Database:
                 )
             if expired:
                 self._conn.commit()
+                self._cache_del("active_focus")
             return expired
 
     def get_daily_stats(self, now_ts: int | None = None) -> dict[str, Any]:
         ts = now_ts or int(time.time())
         today_str = self.local_date_str(ts)
-        row = _row_to_dict(
-            self._execute("SELECT * FROM daily_stats WHERE date_local = ?", (today_str,))
-        )
-        if row:
-            return row
-        yesterday_str = (
-            datetime.fromtimestamp(ts, tz=self.tz) - timedelta(days=1)
-        ).strftime("%Y-%m-%d")
-        y_row = _row_to_dict(
-            self._execute("SELECT streak_days, sessions_completed FROM daily_stats WHERE date_local = ?", (yesterday_str,))
-        )
-        streak = int(y_row["streak_days"]) if (y_row and int(y_row["sessions_completed"]) > 0) else 0
-        return {
-            "date_local": today_str,
-            "focus_minutes": 0,
-            "sessions_completed": 0,
-            "streak_days": streak,
-            "steps": None,
-            "sleep_minutes": None,
-            "updated_at": ts,
-        }
+        with self._lock:
+            cache_key = f"daily_stats:{today_str}"
+            cached = self._cache_get(cache_key)
+            if cached is not self._MISS:
+                return dict(cached)
+            row = _row_to_dict(
+                self._execute("SELECT * FROM daily_stats WHERE date_local = ?", (today_str,))
+            )
+            if row:
+                return dict(self._cache_set(cache_key, row))
+            yesterday_str = (
+                datetime.fromtimestamp(ts, tz=self.tz) - timedelta(days=1)
+            ).strftime("%Y-%m-%d")
+            y_row = _row_to_dict(
+                self._execute("SELECT streak_days, sessions_completed FROM daily_stats WHERE date_local = ?", (yesterday_str,))
+            )
+            streak = int(y_row["streak_days"]) if (y_row and int(y_row["sessions_completed"]) > 0) else 0
+            empty = {
+                "date_local": today_str,
+                "focus_minutes": 0,
+                "sessions_completed": 0,
+                "streak_days": streak,
+                "steps": None,
+                "sleep_minutes": None,
+                "updated_at": ts,
+            }
+            return dict(self._cache_set(cache_key, empty))
 
     def upsert_health_metrics(
         self,
@@ -489,7 +546,8 @@ class Database:
                 self._execute("SELECT * FROM daily_stats WHERE date_local = ?", (target_date,))
             )
             assert row is not None
-            return row
+            self._cache_set(f"daily_stats:{target_date}", row)
+            return dict(row)
 
     # ---- Phase 3: Signal Logs ----
 
@@ -510,14 +568,20 @@ class Database:
             (dedupe_key, category[:24], title[:120], detail[:600], ts),
             commit=True,
         )
+        if cur.rowcount > 0:
+            self._cache_del("signals")
         return cur.rowcount > 0
 
     def list_signals(self, limit: int = 15) -> list[dict[str, Any]]:
-        cur = self._execute(
-            "SELECT * FROM signal_logs ORDER BY created_at DESC, id DESC LIMIT ?",
-            (int(limit),),
-        )
-        return _rows_to_dicts(cur)
+        with self._lock:
+            cached = self._cache_get("signals")
+            if cached is not self._MISS:
+                return list(cached[:limit])
+            cur = self._execute(
+                "SELECT * FROM signal_logs ORDER BY created_at DESC, id DESC LIMIT 30"
+            )
+            rows = self._cache_set("signals", _rows_to_dicts(cur))
+            return list(rows[:limit])
 
     # ---- Display alerts & deduplication ----
 
@@ -564,19 +628,27 @@ class Database:
                     self._execute("SELECT id FROM display_alerts WHERE dedupe_key = ?", (dedupe_key,))
                 )
                 return int(existing["id"]) if existing else None
+            self._cache_del("alerts")
             return int(cur.lastrowid)
 
     def get_active_alerts(self, min_priority: int = 0, now_ts: int | None = None) -> list[dict[str, Any]]:
         ts = now_ts or int(time.time())
-        cur = self._execute(
-            """
-            SELECT * FROM display_alerts
-            WHERE dismissed_at IS NULL AND expires_at > ? AND priority >= ?
-            ORDER BY priority DESC, created_at DESC, id DESC
-            """,
-            (ts, min_priority),
-        )
-        return _rows_to_dicts(cur)
+        with self._lock:
+            cached = self._cache_get("alerts")
+            if cached is self._MISS:
+                cur = self._execute(
+                    """
+                    SELECT * FROM display_alerts
+                    WHERE dismissed_at IS NULL
+                    ORDER BY priority DESC, created_at DESC, id DESC
+                    LIMIT 50
+                    """
+                )
+                cached = self._cache_set("alerts", _rows_to_dicts(cur))
+            return [
+                a for a in cached
+                if int(a["expires_at"]) > ts and int(a["priority"]) >= min_priority
+            ]
 
     def dismiss_alert(self, alert_id: int, now_ts: int | None = None) -> bool:
         ts = now_ts or int(time.time())
@@ -585,6 +657,8 @@ class Database:
             (ts, alert_id),
             commit=True,
         )
+        if cur.rowcount > 0:
+            self._cache_del("alerts")
         return cur.rowcount > 0
 
     def prune_expired(self, now_ts: int | None = None) -> None:
@@ -601,6 +675,7 @@ class Database:
             )
             self._execute("DELETE FROM calendar_events WHERE end_ts < ?", (cutoff,))
             self._conn.commit()
+            self._cache_del("alerts", "calendar")
 
     # ---- Calendar events ----
 
@@ -614,20 +689,22 @@ class Database:
         now_ts: int | None = None,
     ) -> None:
         ts = now_ts or int(time.time())
-        self._execute(
-            """
-            INSERT INTO calendar_events (event_id, title, start_ts, end_ts, location, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(event_id) DO UPDATE SET
-                title = excluded.title,
-                start_ts = excluded.start_ts,
-                end_ts = excluded.end_ts,
-                location = excluded.location,
-                updated_at = excluded.updated_at
-            """,
-            (str(event_id), str(title)[:80], int(start_ts), int(end_ts), str(location)[:80], ts),
-            commit=True,
-        )
+        with self._lock:
+            self._execute(
+                """
+                INSERT INTO calendar_events (event_id, title, start_ts, end_ts, location, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_id) DO UPDATE SET
+                    title = excluded.title,
+                    start_ts = excluded.start_ts,
+                    end_ts = excluded.end_ts,
+                    location = excluded.location,
+                    updated_at = excluded.updated_at
+                """,
+                (str(event_id), str(title)[:80], int(start_ts), int(end_ts), str(location)[:80], ts),
+                commit=True,
+            )
+            self._cache_del("calendar")
 
     def replace_upcoming_calendar_events(self, events: list[dict[str, Any]], now_ts: int | None = None) -> None:
         ts = now_ts or int(time.time())
@@ -655,30 +732,34 @@ class Database:
                     ),
                 )
             self._conn.commit()
+            self._cache_del("calendar")
+
+    def _cached_calendar_events(self) -> list[dict[str, Any]]:
+        with self._lock:
+            cached = self._cache_get("calendar")
+            if cached is not self._MISS:
+                return cached
+            cur = self._execute(
+                "SELECT * FROM calendar_events ORDER BY start_ts ASC LIMIT 50"
+            )
+            return self._cache_set("calendar", _rows_to_dicts(cur))
 
     def get_relevant_calendar_event(
         self, lead_minutes: int = 15, now_ts: int | None = None
     ) -> dict[str, Any] | None:
         ts = now_ts or int(time.time())
         horizon = ts + max(1, lead_minutes) * 60
-        cur = self._execute(
-            """
-            SELECT * FROM calendar_events
-            WHERE end_ts > ? AND start_ts <= ?
-            ORDER BY start_ts ASC
-            LIMIT 1
-            """,
-            (ts, horizon),
-        )
-        return _row_to_dict(cur)
+        for ev in self._cached_calendar_events():
+            if int(ev["end_ts"]) > ts and int(ev["start_ts"]) <= horizon:
+                return ev
+        return None
 
     def get_next_calendar_event(self, now_ts: int | None = None) -> dict[str, Any] | None:
         ts = now_ts or int(time.time())
-        cur = self._execute(
-            "SELECT * FROM calendar_events WHERE end_ts > ? ORDER BY start_ts ASC LIMIT 1",
-            (ts,),
-        )
-        return _row_to_dict(cur)
+        for ev in self._cached_calendar_events():
+            if int(ev["end_ts"]) > ts:
+                return ev
+        return None
 
     # ---- Deduplication & Scheduler tracking ----
 
@@ -796,18 +877,28 @@ class Database:
             ),
             commit=True,
         )
+        self._cache_del("mail_items", "ready_drafts")
 
     def list_mail_items(self, limit: int = 15) -> list[dict[str, Any]]:
-        cur = self._execute(
-            "SELECT * FROM mail_items ORDER BY received_at DESC, updated_at DESC LIMIT ?",
-            (int(limit),),
-        )
-        return _rows_to_dicts(cur)
+        with self._lock:
+            cached = self._cache_get("mail_items")
+            if cached is not self._MISS:
+                return list(cached[:limit])
+            cur = self._execute(
+                "SELECT * FROM mail_items ORDER BY received_at DESC, updated_at DESC LIMIT 30"
+            )
+            rows = self._cache_set("mail_items", _rows_to_dicts(cur))
+            return list(rows[:limit])
 
     def count_ready_drafts(self) -> int:
-        cur = self._execute("SELECT COUNT(*) AS cnt FROM mail_items WHERE draft_status = 'ready'")
-        row = _row_to_dict(cur)
-        return int(row["cnt"]) if row else 0
+        with self._lock:
+            cached = self._cache_get("ready_drafts")
+            if cached is not self._MISS:
+                return int(cached)
+            cur = self._execute("SELECT COUNT(*) AS cnt FROM mail_items WHERE draft_status = 'ready'")
+            row = _row_to_dict(cur)
+            val = int(row["cnt"]) if row else 0
+            return int(self._cache_set("ready_drafts", val))
 
     def dismiss_draft(self, message_id: str, now_ts: int | None = None) -> bool:
         ts = now_ts or int(time.time())
@@ -816,6 +907,8 @@ class Database:
             (ts, message_id),
             commit=True,
         )
+        if cur.rowcount > 0:
+            self._cache_del("mail_items", "ready_drafts")
         return cur.rowcount > 0
 
     # ---- Phase 2: Follow-Up Radar ----
@@ -860,6 +953,7 @@ class Database:
             ),
             commit=True,
         )
+        self._cache_del_prefix("follow_ups:")
 
     def resolve_follow_up(self, thread_id: str, status: str = "resolved", now_ts: int | None = None) -> bool:
         ts = now_ts or int(time.time())
@@ -868,14 +962,22 @@ class Database:
             (status, ts, thread_id),
             commit=True,
         )
+        if cur.rowcount > 0:
+            self._cache_del_prefix("follow_ups:")
         return cur.rowcount > 0
 
     def list_follow_ups(self, status: str = "open", limit: int = 20) -> list[dict[str, Any]]:
-        cur = self._execute(
-            "SELECT * FROM follow_ups WHERE status = ? ORDER BY sent_at ASC LIMIT ?",
-            (status, int(limit)),
-        )
-        return _rows_to_dicts(cur)
+        with self._lock:
+            cache_key = f"follow_ups:{status}"
+            cached = self._cache_get(cache_key)
+            if cached is not self._MISS:
+                return list(cached[:limit])
+            cur = self._execute(
+                "SELECT * FROM follow_ups WHERE status = ? ORDER BY sent_at ASC LIMIT 30",
+                (status,),
+            )
+            rows = self._cache_set(cache_key, _rows_to_dicts(cur))
+            return list(rows[:limit])
 
     # ---- Phase 2: Second Brain Capture ----
 
@@ -910,6 +1012,7 @@ class Database:
             item_id = cur.lastrowid
             row = _row_to_dict(self._execute("SELECT * FROM captured_items WHERE id = ?", (item_id,)))
             assert row is not None
+            self._cache_del("captured_items")
             return self._decode_captured(row)
 
     def _decode_captured(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -919,11 +1022,15 @@ class Database:
         return out
 
     def list_captured_items(self, limit: int = 25) -> list[dict[str, Any]]:
-        cur = self._execute(
-            "SELECT * FROM captured_items ORDER BY created_at DESC, id DESC LIMIT ?",
-            (int(limit),),
-        )
-        return [self._decode_captured(r) for r in _rows_to_dicts(cur)]
+        with self._lock:
+            cached = self._cache_get("captured_items")
+            if cached is not self._MISS:
+                return list(cached[:limit])
+            cur = self._execute(
+                "SELECT * FROM captured_items ORDER BY created_at DESC, id DESC LIMIT 30"
+            )
+            rows = self._cache_set("captured_items", [self._decode_captured(r) for r in _rows_to_dicts(cur)])
+            return list(rows[:limit])
 
     def toggle_captured_item(self, item_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -936,5 +1043,6 @@ class Database:
                 (new_status, item_id),
                 commit=True,
             )
+            self._cache_del("captured_items")
             updated = _row_to_dict(self._execute("SELECT * FROM captured_items WHERE id = ?", (item_id,)))
             return self._decode_captured(updated) if updated else None

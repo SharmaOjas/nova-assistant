@@ -118,7 +118,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return HTMLResponse(STATIC_INDEX.read_text(encoding="utf-8"))
 
     @app.get("/api/display", dependencies=[Depends(require_nova_key)])
-    async def get_display() -> dict[str, Any]:
+    def get_display() -> dict[str, Any]:
         return compute_display_state(db, settings)
 
     @app.websocket("/ws/display")
@@ -143,7 +143,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             return
 
     @app.get("/api/state", dependencies=[Depends(require_nova_key)])
-    async def get_state() -> dict[str, Any]:
+    def get_state() -> dict[str, Any]:
         now_ts = int(time.time())
         display = compute_display_state(db, settings, now_ts)
         focus_row = db.get_active_focus()
@@ -195,24 +195,24 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         }
 
     @app.post("/api/focus/start", dependencies=[Depends(require_nova_key)])
-    async def start_focus(body: FocusStartRequest) -> dict[str, Any]:
+    def start_focus(body: FocusStartRequest) -> dict[str, Any]:
         sess = db.start_focus(minutes=body.minutes, task=body.task, phase=body.phase, source="web")
         return {"focus": sess, "display": compute_display_state(db, settings)}
 
     @app.post("/api/focus/pause", dependencies=[Depends(require_nova_key)])
-    async def pause_focus() -> dict[str, Any]:
+    def pause_focus() -> dict[str, Any]:
         sess = db.pause_or_resume_focus()
         if not sess:
             raise HTTPException(status_code=404, detail="No active focus session")
         return {"focus": sess, "display": compute_display_state(db, settings)}
 
     @app.post("/api/focus/stop", dependencies=[Depends(require_nova_key)])
-    async def stop_focus() -> dict[str, Any]:
+    def stop_focus() -> dict[str, Any]:
         sess = db.stop_focus()
         return {"stopped": sess is not None, "display": compute_display_state(db, settings)}
 
     @app.post("/api/alerts", dependencies=[Depends(require_nova_key)])
-    async def create_alert(body: AlertCreateRequest) -> dict[str, Any]:
+    def create_alert(body: AlertCreateRequest) -> dict[str, Any]:
         now_ts = int(time.time())
         dedupe = body.dedupe_key or f"manual:{now_ts}:{clean_oled_text(body.title, 12)}"
         alert_id = db.enqueue_alert(
@@ -230,7 +230,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return {"id": alert_id, "display": compute_display_state(db, settings)}
 
     @app.post("/api/alerts/{alert_id}/dismiss", dependencies=[Depends(require_nova_key)])
-    async def dismiss_alert(alert_id: int) -> dict[str, Any]:
+    def dismiss_alert(alert_id: int) -> dict[str, Any]:
         ok = db.dismiss_alert(alert_id)
         return {"dismissed": ok, "display": compute_display_state(db, settings)}
 
@@ -240,7 +240,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return {"sync": result, "display": compute_display_state(db, settings)}
 
     @app.post("/api/events", dependencies=[Depends(require_nova_key)])
-    async def upsert_event(body: EventUpsertRequest) -> dict[str, Any]:
+    def upsert_event(body: EventUpsertRequest) -> dict[str, Any]:
         now_ts = int(time.time())
         eid = body.event_id or f"manual:{body.start_ts}:{clean_oled_text(body.title, 12)}"
         db.upsert_calendar_event(
@@ -254,7 +254,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return {"event_id": eid, "display": compute_display_state(db, settings)}
 
     @app.post("/api/settings", dependencies=[Depends(require_nova_key)])
-    async def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
+    def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
         now_ts = int(time.time())
         if body.night_enabled is not None:
             db.set_setting("night_enabled", body.night_enabled, now_ts)
@@ -271,13 +271,13 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
 
     @app.post("/api/mood", dependencies=[Depends(require_nova_key)])
-    async def set_mood(body: MoodRequest) -> dict[str, Any]:
+    def set_mood(body: MoodRequest) -> dict[str, Any]:
         now_ts = int(time.time())
         db.set_setting("mood_override", {"mood": body.mood, "expires_at": now_ts + body.seconds}, now_ts)
         return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
 
     @app.post("/api/screen", dependencies=[Depends(require_nova_key)])
-    async def set_screen_override(body: ScreenOverrideRequest) -> dict[str, Any]:
+    def set_screen_override(body: ScreenOverrideRequest) -> dict[str, Any]:
         now_ts = int(time.time())
         if body.screen == "auto":
             db.set_setting("screen_override", None, now_ts)
@@ -294,7 +294,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return {**result, "display": compute_display_state(db, settings)}
 
     @app.post("/api/capture/{item_id}/toggle", dependencies=[Depends(require_nova_key)])
-    async def toggle_capture(item_id: int) -> dict[str, Any]:
+    def toggle_capture(item_id: int) -> dict[str, Any]:
         item = db.toggle_captured_item(item_id)
         if not item:
             raise HTTPException(status_code=404, detail="Captured item not found")
@@ -311,15 +311,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return {"scan": result}
 
     @app.post("/api/followups/{thread_id}/dismiss", dependencies=[Depends(require_nova_key)])
-    async def dismiss_followup(thread_id: str) -> dict[str, Any]:
+    def dismiss_followup(thread_id: str) -> dict[str, Any]:
         return {"dismissed": db.resolve_follow_up(thread_id, status="dismissed")}
 
     @app.post("/api/drafts/{message_id}/dismiss", dependencies=[Depends(require_nova_key)])
-    async def dismiss_draft(message_id: str) -> dict[str, Any]:
+    def dismiss_draft(message_id: str) -> dict[str, Any]:
         return {"dismissed": db.dismiss_draft(message_id)}
 
     @app.post("/api/health", dependencies=[Depends(require_nova_key)])
-    async def sync_health(body: HealthSyncRequest) -> dict[str, Any]:
+    def sync_health(body: HealthSyncRequest) -> dict[str, Any]:
         sleep_min = body.sleep_minutes
         if sleep_min is None and body.sleep_hours is not None:
             sleep_min = int(round(body.sleep_hours * 60))

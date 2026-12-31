@@ -211,7 +211,10 @@
       const b = document.createElement('button');
       b.textContent = label;
       b.dataset.k = k;
-      b.onclick = () => api('/api/mood', { method: 'POST', body: JSON.stringify({ mood: k, seconds: 30 }) }).then(refresh);
+      b.onclick = () => {
+        for (const x of $('moods').children) x.classList.toggle('on', x.dataset.k === k);
+        api('/api/mood', { method: 'POST', body: JSON.stringify({ mood: k, seconds: 30 }) }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
+      };
       $('moods').appendChild(b);
     }
 
@@ -219,7 +222,11 @@
       const b = document.createElement('button');
       b.textContent = label;
       b.dataset.s = k;
-      b.onclick = () => api('/api/screen', { method: 'POST', body: JSON.stringify({ screen: k, seconds: 300 }) }).then(refresh);
+      b.onclick = () => {
+        for (const x of $('screenBar').children) x.classList.toggle('on', x.dataset.s === k);
+        $('screenTtl').textContent = k === 'auto' ? 'Auto' : '5m left';
+        api('/api/screen', { method: 'POST', body: JSON.stringify({ screen: k, seconds: 300 }) }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
+      };
       $('screenBar').appendChild(b);
     }
 
@@ -291,6 +298,12 @@
     window.dismissDraft = mid => api(`/api/drafts/${encodeURIComponent(mid)}/dismiss`, { method: 'POST' }).then(refresh);
     window.toggleCapture = id => api(`/api/capture/${id}/toggle`, { method: 'POST' }).then(refresh);
 
+    function paintDisplay(d) {
+      $('modeBadge').textContent = `${d.mode.toUpperCase()} · P${d.priority}`;
+      $('oledTitle').textContent = d.title || `${d.mode.toUpperCase()} · ${d.mood.toUpperCase()}`;
+      $('oledSub').textContent = d.subtitle || `mood=${d.mood} · icon=${d.icon}`;
+    }
+
     function render(s) {
       S = s; syncedAt = Date.now();
       $('dot').classList.add('on');
@@ -298,9 +311,7 @@
       $('status').textContent = `${s.stats.focus_minutes}m focused today · ${s.stats.sessions_completed} sessions · ${s.stats.streak_days}d streak`;
 
       const d = s.display;
-      $('modeBadge').textContent = `${d.mode.toUpperCase()} · P${d.priority}`;
-      $('oledTitle').textContent = d.title || `${d.mode.toUpperCase()} · ${d.mood.toUpperCase()}`;
-      $('oledSub').textContent = d.subtitle || `mood=${d.mood} · icon=${d.icon}`;
+      paintDisplay(d);
 
       const ov = s.screen_override || 'auto';
       for (const b of $('screenBar').children) b.classList.toggle('on', b.dataset.s === ov);
@@ -433,13 +444,16 @@
       $('fbar').style.width = !f ? '0%' : (100 * (1 - left / f.duration_sec)) + '%';
     }
 
+    let inflight = false;
     function refresh() {
+      if (inflight) return;
       if (!getKey()) { $('authCard').style.display = ''; $('status').textContent = 'Enter X-Nova-Key to unlock'; return; }
-      api('/api/state').then(render).catch(() => {});
+      inflight = true;
+      api('/api/state').then(render).catch(() => {}).finally(() => { inflight = false; });
     }
 
     refresh();
-    setInterval(refresh, 5000);
+    setInterval(() => { if (!document.hidden) refresh(); }, 10000);
     setInterval(tick, 1000);
   </script>
 </body>
