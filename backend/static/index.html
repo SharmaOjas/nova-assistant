@@ -8,9 +8,9 @@
   <meta name="theme-color" content="#0b0d12">
   <title>Nova Cloud</title>
   <style>
-    :root { --bg:#0b0d12; --card:#151922; --line:#252b38; --text:#e8ecf3; --dim:#8a93a6; --acc:#5eead4; --ink:#04211d; --warn:#f59e0b; }
+    :root { --bg:#0b0d12; --card:#151922; --line:#252b38; --text:#e8ecf3; --dim:#8a93a6; --acc:#5eead4; --ink:#04211d; --warn:#f59e0b; --danger:#ef4444; }
     * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-    body { margin:auto; background:var(--bg); color:var(--text); font:16px -apple-system,system-ui,sans-serif; padding:16px 14px 40px; max-width:560px; }
+    body { margin:auto; background:var(--bg); color:var(--text); font:16px -apple-system,system-ui,sans-serif; padding:16px 14px 48px; max-width:560px; }
     header { display:flex; align-items:center; gap:10px; }
     h1 { font-size:28px; margin:0; }
     .dot { width:10px; height:10px; border-radius:50%; background:#e5484d; flex:none; }
@@ -18,9 +18,10 @@
     #clock { margin-left:auto; font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }
     .sub { color:var(--dim); font-size:14px; margin:4px 0 14px; }
     .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:14px; margin-bottom:12px; }
-    .card h2 { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; }
+    .card h2 { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
     .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
     button { font:inherit; font-size:15px; color:var(--text); background:#1f2531; border:1px solid var(--line); border-radius:12px; padding:10px 8px; cursor:pointer; }
+    button.sm { font-size:12px; padding:4px 10px; border-radius:8px; }
     button:active { transform:scale(.97); }
     button.on, button.primary { background:var(--acc); color:var(--ink); border-color:var(--acc); font-weight:600; }
     button:disabled { opacity:.35; cursor:not-allowed; }
@@ -36,9 +37,15 @@
     .oled-preview { background:#05070a; border:1px solid var(--line); border-radius:12px; padding:12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
     .oled-title { font-size:16px; font-weight:700; letter-spacing:.04em; color:var(--acc); }
     .oled-sub { font-size:14px; color:var(--text); margin-top:4px; }
-    .item { display:flex; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); align-items:center; }
-    .item:last-child { border:0; }
-    .item .r { margin-left:auto; color:var(--dim); font-size:13px; }
+    .item { padding:10px 0; border-bottom:1px solid var(--line); }
+    .item:last-child { border:0; padding-bottom:0; }
+    .item-top { display:flex; gap:8px; align-items:center; justify-content:space-between; }
+    .badge { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.05em; padding:2px 7px; border-radius:99px; background:#1f2531; color:var(--dim); text-transform:uppercase; }
+    .badge.warn { background:rgba(245,158,11,.18); color:var(--warn); }
+    .badge.acc { background:rgba(94,234,212,.16); color:var(--acc); }
+    .badge.urgent { background:rgba(239,68,68,.18); color:#fca5a5; }
+    .draft-box { margin-top:8px; background:#0b0e14; border:1px solid var(--line); border-radius:10px; padding:9px; font-size:13px; color:#cbd5e1; white-space:pre-wrap; }
+    .done { text-decoration:line-through; color:var(--dim); }
     label { display:block; color:var(--dim); font-size:13px; margin:10px 0 4px; }
   </style>
 </head>
@@ -55,6 +62,14 @@
     <div class="row" style="margin:0">
       <input id="apiKeyInput" type="password" placeholder="Enter NOVA_API_KEY">
       <button class="primary" id="saveKeyBtn" style="flex:0 0 88px">Unlock</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Second Brain Capture <span id="capResult" class="muted"></span></h2>
+    <div class="row" style="margin:0">
+      <input id="capInput" placeholder="Task, event, note, or 'focus 25m ...'" maxlength="500">
+      <button class="primary" id="capBtn" style="flex:0 0 88px">Save</button>
     </div>
   </div>
 
@@ -81,6 +96,38 @@
   </div>
 
   <div class="card">
+    <h2>Follow-Up Radar <button class="sm" id="scanFollowups">Scan &gt;48h</button></h2>
+    <div id="followupBox" class="muted">No unanswered follow-ups</div>
+  </div>
+
+  <div class="card">
+    <h2>Inbox Triage &amp; Drafts <span id="draftsBadge"></span> <button class="sm" id="syncMail">Sync</button></h2>
+    <div id="mailBox" class="muted">No triaged emails yet</div>
+  </div>
+
+  <div class="card">
+    <h2>Captured Tasks &amp; Notes</h2>
+    <div id="capturedBox" class="muted">Nothing captured yet</div>
+  </div>
+
+  <div class="card">
+    <h2>Apple Health &amp; Steps <span id="healthBadge" class="muted"></span></h2>
+    <div id="healthBox" class="muted">Waiting for iOS Shortcut sync</div>
+    <div class="bar" style="margin-top:8px"><div id="stepBar"></div></div>
+  </div>
+
+  <div class="card">
+    <h2>Signals &amp; Weather <button class="sm" id="runSignals">Check</button></h2>
+    <div id="weatherLine" class="muted" style="margin-bottom:6px">Weather not synced yet</div>
+    <div id="signalBox" class="muted">No recent signals</div>
+  </div>
+
+  <div class="card">
+    <h2>Next Calendar Event <button class="sm" id="syncCal">Sync</button></h2>
+    <div id="calBox" class="muted">No upcoming events</div>
+  </div>
+
+  <div class="card">
     <h2>Push Micro-Alert (18s)</h2>
     <div class="row" style="margin:0">
       <input id="alertTitle" placeholder="Title (max 21 chars)" maxlength="21">
@@ -89,11 +136,6 @@
       <input id="alertSub" placeholder="Subtitle (max 21 chars)" maxlength="21">
       <button class="primary" id="sendAlert" style="flex:0 0 88px">Flash</button>
     </div>
-  </div>
-
-  <div class="card">
-    <h2>Next Calendar Event <button id="syncCal" style="padding:3px 10px;font-size:12px">Sync</button></h2>
-    <div id="calBox" class="muted">No upcoming events</div>
   </div>
 
   <div class="card">
@@ -112,6 +154,11 @@
       </div>
       <label>Calendar lead window (minutes before event)</label>
       <input id="s_lead" type="number" min="1" max="60">
+      <label>Daily step target &amp; evening mood hour</label>
+      <div class="row" style="margin:0">
+        <input id="s_steps" type="number" min="1000" max="50000" placeholder="Step target">
+        <select id="s_ev"></select>
+      </div>
       <div class="row">
         <button class="primary" id="saveSet">Save settings</button>
         <button id="resetKey" style="flex:0 0 110px">Change Key</button>
@@ -141,6 +188,9 @@
       return data;
     }
 
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const mmss = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+
     for (const m of [15, 25, 45, 60]) {
       const b = document.createElement('button');
       b.textContent = m + ' min';
@@ -162,6 +212,9 @@
     for (let h = 0; h < 24; h++) {
       for (const id of ['s_ns', 's_ne']) $(id).add(new Option(String(h).padStart(2, '0') + ':00', h));
     }
+    for (let h = 12; h < 24; h++) {
+      $('s_ev').add(new Option(String(h).padStart(2, '0') + ':00', h));
+    }
 
     $('saveKeyBtn').onclick = () => {
       localStorage.setItem('nova_api_key', $('apiKeyInput').value.trim());
@@ -169,6 +222,21 @@
       refresh();
     };
     $('resetKey').onclick = () => { localStorage.removeItem('nova_api_key'); $('authCard').style.display = ''; };
+
+    $('capBtn').onclick = () => {
+      const text = $('capInput').value.trim();
+      if (!text) return;
+      $('capBtn').disabled = true;
+      api('/api/capture', { method: 'POST', body: JSON.stringify({ text }) })
+        .then(r => {
+          $('capInput').value = '';
+          $('capResult').textContent = `-> ${r.tool}`;
+          setTimeout(() => $('capResult').textContent = '', 3000);
+          refresh();
+        })
+        .finally(() => { $('capBtn').disabled = false; });
+    };
+    $('capInput').onkeydown = e => { if (e.key === 'Enter') $('capBtn').click(); };
 
     $('fstart').onclick = () => api('/api/focus/start', { method: 'POST', body: JSON.stringify({ minutes: fmin, task: $('task').value || 'Focus' }) }).then(refresh);
     $('fpause').onclick = () => api('/api/focus/pause', { method: 'POST' }).then(refresh);
@@ -184,6 +252,9 @@
     };
 
     $('syncCal').onclick = () => api('/api/calendar/sync', { method: 'POST' }).then(refresh);
+    $('syncMail').onclick = () => api('/api/gmail/sync', { method: 'POST' }).then(refresh);
+    $('scanFollowups').onclick = () => api('/api/followups/scan', { method: 'POST' }).then(refresh);
+    $('runSignals').onclick = () => api('/api/signals/run', { method: 'POST' }).then(refresh);
 
     $('saveSet').onclick = () => api('/api/settings', {
       method: 'POST',
@@ -191,11 +262,20 @@
         night_enabled: $('s_night').value === '1',
         night_start_hour: +$('s_ns').value,
         night_end_hour: +$('s_ne').value,
-        calendar_plan_lead_minutes: +$('s_lead').value || 15
+        calendar_plan_lead_minutes: +$('s_lead').value || 15,
+        daily_step_target: +$('s_steps').value || 8000,
+        evening_start_hour: +$('s_ev').value || 18
       })
     }).then(() => { $('saveSet').textContent = 'Saved'; setTimeout(() => $('saveSet').textContent = 'Save settings', 1500); refresh(); });
 
-    const mmss = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    window.copyText = (txt, btn) => {
+      navigator.clipboard.writeText(txt).then(() => {
+        const prev = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = prev, 1200);
+      });
+    };
+    window.dismissFollowup = tid => api(`/api/followups/${encodeURIComponent(tid)}/dismiss`, { method: 'POST' }).then(refresh);
+    window.dismissDraft = mid => api(`/api/drafts/${encodeURIComponent(mid)}/dismiss`, { method: 'POST' }).then(refresh);
+    window.toggleCapture = id => api(`/api/capture/${id}/toggle`, { method: 'POST' }).then(refresh);
 
     function render(s) {
       S = s; syncedAt = Date.now();
@@ -219,12 +299,100 @@
 
       for (const b of $('moods').children) b.classList.toggle('on', b.dataset.k === d.mood);
 
+      const fu = s.follow_ups || [];
+      if (fu.length) {
+        $('followupBox').innerHTML = fu.map(x => {
+          const hrs = Math.max(48, Math.floor((Date.now()/1000 - x.sent_at) / 3600));
+          return `<div class="item">
+            <div class="item-top"><span class="badge warn">FOLLOW UP · ${hrs}h</span><span class="muted">${esc(x.account_label)}</span></div>
+            <div style="margin-top:4px"><b>${esc(x.subject)}</b></div>
+            <div class="muted">${esc(x.recipient)}${x.reason ? ' · ' + esc(x.reason) : ''}</div>
+            ${x.suggested_nudge ? `<div class="draft-box">${esc(x.suggested_nudge)}</div>` : ''}
+            <div class="row" style="margin-top:8px">
+              ${x.suggested_nudge ? `<button class="sm" onclick='copyText(${JSON.stringify(x.suggested_nudge)}, this)'>Copy Nudge</button>` : ''}
+              <button class="sm" onclick='dismissFollowup(${JSON.stringify(x.thread_id)})'>Dismiss</button>
+            </div>
+          </div>`;
+        }).join('');
+      } else {
+        $('followupBox').textContent = 'No unanswered follow-ups';
+      }
+
+      $('draftsBadge').innerHTML = s.ready_drafts_count ? `<span class="badge acc">${s.ready_drafts_count} DRAFTS READY</span>` : '';
+      const mail = s.mail_items || [];
+      if (mail.length) {
+        $('mailBox').innerHTML = mail.map(m => `
+          <div class="item">
+            <div class="item-top">
+              <span class="badge ${m.is_high_priority ? 'urgent' : ''}">${esc(m.account_label)} · P${m.urgency_score}</span>
+              ${m.draft_status === 'ready' ? '<span class="badge acc">DRAFT READY</span>' : ''}
+            </div>
+            <div style="margin-top:4px"><b>${esc(m.subject)}</b></div>
+            <div class="muted">${esc(m.sender)}</div>
+            <div style="margin-top:4px;font-size:14px">${esc(m.summary)}</div>
+            ${m.draft_status === 'ready' && m.draft_body ? `
+              <div class="draft-box">${esc(m.draft_body)}</div>
+              <div class="row" style="margin-top:8px">
+                <button class="sm" onclick='copyText(${JSON.stringify(m.draft_body)}, this)'>Copy Draft</button>
+                <button class="sm" onclick='dismissDraft(${JSON.stringify(m.message_id)})'>Dismiss</button>
+              </div>` : ''}
+          </div>`).join('');
+      } else {
+        $('mailBox').textContent = 'No triaged emails yet';
+      }
+
+      const cap = s.captured_items || [];
+      if (cap.length) {
+        $('capturedBox').innerHTML = cap.map(c => `
+          <div class="item">
+            <div class="item-top">
+              <span class="badge">${esc(c.kind)}</span>
+              <div>${(c.tags || []).map(t => `<span class="badge acc">#${esc(t)}</span>`).join(' ')}</div>
+              <button class="sm" onclick="toggleCapture(${c.id})">${c.status === 'done' ? 'Reopen' : 'Done'}</button>
+            </div>
+            <div style="margin-top:4px" class="${c.status === 'done' ? 'done' : ''}">${esc(c.title)}</div>
+          </div>`).join('');
+      } else {
+        $('capturedBox').textContent = 'Nothing captured yet';
+      }
+
       if (s.next_event) {
         const dt = new Date(s.next_event.start_ts * 1000);
         const hm = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        $('calBox').innerHTML = `<div class="item"><b>${s.next_event.title}</b><span class="r">${hm}</span></div>`;
+        $('calBox').innerHTML = `<div class="item"><div class="item-top"><b>${esc(s.next_event.title)}</b><span class="muted">${hm}</span></div></div>`;
       } else {
         $('calBox').textContent = 'No upcoming events';
+      }
+
+      const steps = s.stats.steps;
+      const sleepMin = s.stats.sleep_minutes;
+      const stepTarget = s.settings.daily_step_target || 8000;
+      if (steps != null || sleepMin != null) {
+        const parts = [];
+        if (steps != null) parts.push(`${steps.toLocaleString()} / ${stepTarget.toLocaleString()} steps`);
+        if (sleepMin != null) parts.push(`${(sleepMin / 60).toFixed(1)}h sleep`);
+        $('healthBox').textContent = parts.join(' · ');
+        $('healthBadge').textContent = steps != null ? (steps >= stepTarget ? 'ON TRACK' : 'BEHIND') : '';
+        $('stepBar').style.width = steps != null ? Math.min(100, Math.round((steps / stepTarget) * 100)) + '%' : '0%';
+      } else {
+        $('healthBox').textContent = 'Waiting for iOS Shortcut sync';
+        $('healthBadge').textContent = '';
+        $('stepBar').style.width = '0%';
+      }
+
+      if (s.weather) {
+        $('weatherLine').textContent = `Rain (2h): ${s.weather.rain_prob_2h}% · Clouds: ${s.weather.cloud_cover}% · Vis: ${s.weather.visibility_km} km`;
+      }
+      const sigs = s.signals || [];
+      if (sigs.length) {
+        $('signalBox').innerHTML = sigs.map(x => `
+          <div class="item">
+            <div class="item-top"><span class="badge warn">${esc(x.category)}</span></div>
+            <div style="margin-top:4px"><b>${esc(x.title)}</b></div>
+            <div class="muted">${esc(x.detail)}</div>
+          </div>`).join('');
+      } else {
+        $('signalBox').textContent = 'No recent signals';
       }
 
       if (!loaded) {
@@ -232,6 +400,8 @@
         $('s_ns').value = String(s.settings.night_start_hour);
         $('s_ne').value = String(s.settings.night_end_hour);
         $('s_lead').value = String(s.settings.calendar_plan_lead_minutes);
+        $('s_steps').value = String(stepTarget);
+        $('s_ev').value = String(s.settings.evening_start_hour || 18);
         loaded = true;
       }
       tick();

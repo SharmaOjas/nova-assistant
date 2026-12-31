@@ -14,10 +14,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocket
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from backend.alerts_engine import run_stock_alerts, run_traffic_alerts, run_weather_alerts
 from backend.auth import require_nova_key, verify_key_value
 from backend.calendar_sync import sync_calendar_events
+from backend.capture_service import handle_capture
 from backend.config import Settings, get_settings
 from backend.db import Database
+from backend.gmail_service import scan_sent_followups, sync_gmail_triage
 from backend.scheduler import create_scheduler, hydrate_and_recover
 from backend.state_machine import clean_oled_text, compute_display_state
 
@@ -55,11 +58,24 @@ class SettingsUpdateRequest(BaseModel):
     night_start_hour: int | None = Field(default=None, ge=0, le=23)
     night_end_hour: int | None = Field(default=None, ge=0, le=23)
     calendar_plan_lead_minutes: int | None = Field(default=None, ge=1, le=60)
+    evening_start_hour: int | None = Field(default=None, ge=12, le=23)
+    daily_step_target: int | None = Field(default=None, ge=1000, le=50000)
 
 
 class MoodRequest(BaseModel):
     mood: str = Field(pattern="^(neutral|happy|tired|surprised|love|angry|sleepy)$")
     seconds: int = Field(default=30, ge=5, le=600)
+
+
+class CaptureRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class HealthSyncRequest(BaseModel):
+    steps: int | None = Field(default=None, ge=0, le=200000)
+    sleep_minutes: int | None = Field(default=None, ge=0, le=1440)
+    sleep_hours: float | None = Field(default=None, ge=0.0, le=24.0)
+    date_local: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
@@ -152,6 +168,12 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "stats": db.get_daily_stats(now_ts),
             "next_event": db.get_next_calendar_event(now_ts),
             "active_alerts": db.get_active_alerts(min_priority=0, now_ts=now_ts),
+            "mail_items": db.list_mail_items(limit=12),
+            "ready_drafts_count": db.count_ready_drafts(),
+            "follow_ups": db.list_follow_ups(status="open", limit=15),
+            "captured_items": db.list_captured_items(limit=20),
+            "signals": db.list_signals(limit=12),
+            "weather": db.get_setting("latest_weather"),
             "settings": {
                 "night_enabled": bool(db.get_setting("night_enabled", True)),
                 "night_start_hour": int(db.get_setting("night_start_hour", settings.night_start_hour)),
@@ -159,6 +181,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 "calendar_plan_lead_minutes": int(
                     db.get_setting("calendar_plan_lead_minutes", settings.calendar_plan_lead_minutes)
                 ),
+                "evening_start_hour": int(db.get_setting("evening_start_hour", settings.evening_start_hour)),
+                "daily_step_target": int(db.get_setting("daily_step_target", settings.daily_step_target)),
             },
         }
 
@@ -232,6 +256,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             db.set_setting("night_end_hour", body.night_end_hour, now_ts)
         if body.calendar_plan_lead_minutes is not None:
             db.set_setting("calendar_plan_lead_minutes", body.calendar_plan_lead_minutes, now_ts)
+        if body.evening_start_hour is not None:
+            db.set_setting("evening_start_hour", body.evening_start_hour, now_ts)
+        if body.daily_step_target is not None:
+            db.set_setting("daily_step_target", body.daily_step_target, now_ts)
         return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
 
     @app.post("/api/mood", dependencies=[Depends(require_nova_key)])
@@ -239,6 +267,60 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         now_ts = int(time.time())
         db.set_setting("mood_override", {"mood": body.mood, "expires_at": now_ts + body.seconds}, now_ts)
         return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
+
+    @app.post("/api/capture", dependencies=[Depends(require_nova_key)])
+    async def capture_note(body: CaptureRequest) -> dict[str, Any]:
+        result = await handle_capture(body.text, db, settings)
+        return {**result, "display": compute_display_state(db, settings)}
+
+    @app.post("/api/capture/{item_id}/toggle", dependencies=[Depends(require_nova_key)])
+    async def toggle_capture(item_id: int) -> dict[str, Any]:
+        item = db.toggle_captured_item(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Captured item not found")
+        return {"item": item}
+
+    @app.post("/api/gmail/sync", dependencies=[Depends(require_nova_key)])
+    async def trigger_gmail_sync() -> dict[str, Any]:
+        result = await sync_gmail_triage(db, settings)
+        return {"sync": result, "display": compute_display_state(db, settings)}
+
+    @app.post("/api/followups/scan", dependencies=[Depends(require_nova_key)])
+    async def trigger_followup_scan() -> dict[str, Any]:
+        result = await scan_sent_followups(db, settings)
+        return {"scan": result}
+
+    @app.post("/api/followups/{thread_id}/dismiss", dependencies=[Depends(require_nova_key)])
+    async def dismiss_followup(thread_id: str) -> dict[str, Any]:
+        return {"dismissed": db.resolve_follow_up(thread_id, status="dismissed")}
+
+    @app.post("/api/drafts/{message_id}/dismiss", dependencies=[Depends(require_nova_key)])
+    async def dismiss_draft(message_id: str) -> dict[str, Any]:
+        return {"dismissed": db.dismiss_draft(message_id)}
+
+    @app.post("/api/health", dependencies=[Depends(require_nova_key)])
+    async def sync_health(body: HealthSyncRequest) -> dict[str, Any]:
+        sleep_min = body.sleep_minutes
+        if sleep_min is None and body.sleep_hours is not None:
+            sleep_min = int(round(body.sleep_hours * 60))
+        stats = db.upsert_health_metrics(
+            steps=body.steps,
+            sleep_minutes=sleep_min,
+            date_local=body.date_local,
+        )
+        return {"stats": stats, "display": compute_display_state(db, settings)}
+
+    @app.post("/api/signals/run", dependencies=[Depends(require_nova_key)])
+    async def run_signals() -> dict[str, Any]:
+        stock_res = await run_stock_alerts(db, settings)
+        traffic_res = await run_traffic_alerts(db, settings)
+        weather_res = await run_weather_alerts(db, settings)
+        return {
+            "stock": stock_res,
+            "traffic": traffic_res,
+            "weather": weather_res,
+            "display": compute_display_state(db, settings),
+        }
 
     return app
 

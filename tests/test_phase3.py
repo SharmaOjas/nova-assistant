@@ -1,0 +1,175 @@
+"""Phase 3 tests: /api/health, evening step mood, stock/traffic/weather alerts & deduplication."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
+
+from fastapi.testclient import TestClient
+
+from backend.alerts_engine import run_stock_alerts, run_traffic_alerts, run_weather_alerts
+from backend.config import Settings
+from backend.db import Database
+from backend.main import create_app
+from backend.state_machine import OLED_MAX_CHARS, compute_display_state
+
+
+def make_settings(tmp_path, **overrides) -> Settings:
+    defaults = dict(
+        turso_database_url=str(tmp_path / "phase3.db"),
+        turso_auth_token="",
+        nova_api_key="test-secret-key",
+        timezone="Asia/Kolkata",
+        night_start_hour=0,
+        night_end_hour=7,
+        evening_start_hour=18,
+        daily_step_target=8000,
+        stock_watchlist="NVDA,TCS.NS",
+        market_tz="Asia/Kolkata",
+        market_open_hhmm="09:15",
+        market_close_hhmm="15:30",
+        stock_move_pct_threshold=2.0,
+        default_travel_minutes=25,
+    )
+    defaults.update(overrides)
+    return Settings(**defaults)
+
+
+def test_health_webhook_and_evening_mood(tmp_path):
+    settings = make_settings(tmp_path)
+    app = create_app(settings)
+    hdr = {"X-Nova-Key": "test-secret-key"}
+    tz = ZoneInfo("Asia/Kolkata")
+    morning_ts = int(datetime(2026, 12, 31, 10, 0, 0, tzinfo=tz).timestamp())
+    evening_ts = int(datetime(2026, 12, 31, 20, 0, 0, tzinfo=tz).timestamp())
+
+    with TestClient(app) as client:
+        assert client.post("/api/health", json={"steps": 2500}).status_code == 401
+
+        r = client.post("/api/health", json={"steps": 2500, "sleep_hours": 7.5, "date_local": "2026-12-31"}, headers=hdr)
+        assert r.status_code == 200
+        assert r.json()["stats"]["steps"] == 2500
+        assert r.json()["stats"]["sleep_minutes"] == 450
+
+        db: Database = app.state.db
+        # Morning remains happy even with 2500 steps so far
+        assert compute_display_state(db, settings, now_ts=morning_ts)["mood"] == "happy"
+        # Evening shifts subtly to tired when behind 8000-step target
+        ev_state = compute_display_state(db, settings, now_ts=evening_ts)
+        assert ev_state["mode"] == "eyes"
+        assert ev_state["mood"] == "tired"
+
+        # Hitting step target restores happy mood
+        r2 = client.post("/api/health", json={"steps": 9200, "date_local": "2026-12-31"}, headers=hdr)
+        assert r2.status_code == 200
+        assert compute_display_state(db, settings, now_ts=evening_ts)["mood"] == "happy"
+
+
+def test_stock_signals_and_deduplication(tmp_path):
+    settings = make_settings(tmp_path)
+    db = Database(settings.turso_database_url, timezone=settings.timezone)
+    db.init_schema()
+    tz = ZoneInfo("Asia/Kolkata")
+    # Thursday 2026-12-31 11:00 IST (market open)
+    market_ts = int(datetime(2026, 12, 31, 11, 0, 0, tzinfo=tz).timestamp())
+    closed_ts = int(datetime(2026, 12, 31, 20, 0, 0, tzinfo=tz).timestamp())
+
+    # Skips when market is closed
+    closed_res = asyncio.run(run_stock_alerts(db, settings, now_ts=closed_ts))
+    assert closed_res["status"] == "market_closed"
+
+    # Rising closes -> strong RSI + +4% jump + SMA20 cross
+    closes = [100.0 + i * 0.4 for i in range(21)] + [109.0]
+
+    class FakeResp:
+        status_code = 200
+        def __init__(self, sym):
+            self._sym = sym
+        def json(self):
+            return {
+                "chart": {
+                    "result": [{
+                        "meta": {"regularMarketPrice": 115.0, "chartPreviousClose": 110.0},
+                        "indicators": {"quote": [{"close": closes}]},
+                    }]
+                }
+            }
+
+    async def fake_get(self, url, **kwargs):
+        sym = url.rsplit("/", 1)[-1]
+        return FakeResp(sym)
+
+    with patch("httpx.AsyncClient.get", new=fake_get):
+        res1 = asyncio.run(run_stock_alerts(db, settings, now_ts=market_ts))
+        assert res1["status"] == "ok"
+        assert res1["alerts"] >= 2
+
+        # Second run on same trading day must deduplicate completely
+        res2 = asyncio.run(run_stock_alerts(db, settings, now_ts=market_ts + 300))
+        assert res2["alerts"] == 0
+
+    alerts = db.get_active_alerts(now_ts=market_ts)
+    assert all(len(a["title"]) <= OLED_MAX_CHARS and len(a["subtitle"]) <= OLED_MAX_CHARS for a in alerts)
+    assert len(db.list_signals()) >= 2
+    db.close()
+
+
+def test_traffic_leave_now_and_weather_alerts_dedupe(tmp_path):
+    settings = make_settings(tmp_path)
+    db = Database(settings.turso_database_url, timezone=settings.timezone)
+    db.init_schema()
+    tz = ZoneInfo("Asia/Kolkata")
+    now_ts = int(datetime(2026, 12, 31, 20, 15, 0, tzinfo=tz).timestamp())
+
+    # Event starting in 25 min with 25 min travel + 5 min buffer -> leave now!
+    db.upsert_calendar_event(
+        event_id="ev_dinner",
+        title="Dinner Meeting",
+        start_ts=now_ts + 25 * 60,
+        end_ts=now_ts + 85 * 60,
+        location="BKC Mumbai",
+        now_ts=now_ts,
+    )
+
+    tr1 = asyncio.run(run_traffic_alerts(db, settings, now_ts=now_ts))
+    assert tr1["alerts"] == 1
+    tr2 = asyncio.run(run_traffic_alerts(db, settings, now_ts=now_ts + 60))
+    assert tr2["alerts"] == 0
+
+    # Mock Open-Meteo with rain at hour 20 AND clear night sky check
+    class FakeWeatherResp:
+        def raise_for_status(self):
+            pass
+        def json(self):
+            probs = [0] * 24
+            prec = [0.0] * 24
+            clouds = [50] * 24
+            vis = [10000] * 24
+            probs[20] = 85
+            prec[20] = 2.4
+            clouds[20] = 10
+            vis[20] = 22000
+            return {
+                "hourly": {
+                    "precipitation_probability": probs,
+                    "precipitation": prec,
+                    "cloud_cover": clouds,
+                    "visibility": vis,
+                }
+            }
+
+    with patch("httpx.AsyncClient.get", new=AsyncMock(return_value=FakeWeatherResp())):
+        w1 = asyncio.run(run_weather_alerts(db, settings, now_ts=now_ts))
+        assert w1["alerts"] == 2
+        w2 = asyncio.run(run_weather_alerts(db, settings, now_ts=now_ts + 900))
+        assert w2["alerts"] == 0
+
+    alerts = db.get_active_alerts(now_ts=now_ts)
+    titles = {a["title"] for a in alerts}
+    assert "LEAVE NOW" in titles
+    assert "RAIN ALERT" in titles
+    assert "CLEAR NIGHT SKY" in titles
+    assert all(len(a["title"]) <= OLED_MAX_CHARS and len(a["subtitle"]) <= OLED_MAX_CHARS for a in alerts)
+    db.close()

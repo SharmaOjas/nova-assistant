@@ -135,11 +135,19 @@ def compute_display_state(
             "ttl_seconds": 60,
         }
 
-    # 6. Default Idle Eyes (honour temporary mood override if active)
+    # 6. Default Idle Eyes (honour temporary mood override, else evening step accountability)
     mood = "happy"
     override = db.get_setting("mood_override")
     if isinstance(override, dict) and int(override.get("expires_at", 0)) > ts:
         mood = str(override.get("mood", "happy"))
+    else:
+        evening_start = int(db.get_setting("evening_start_hour", settings.evening_start_hour))
+        step_target = int(db.get_setting("daily_step_target", settings.daily_step_target))
+        if local_hour >= evening_start and step_target > 0:
+            stats = db.get_daily_stats(ts)
+            steps = stats.get("steps")
+            if steps is not None and int(steps) < step_target:
+                mood = "tired"
 
     return {
         "mode": "eyes",

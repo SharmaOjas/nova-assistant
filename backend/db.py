@@ -42,6 +42,8 @@ SCHEMA_STATEMENTS = [
         focus_minutes INTEGER NOT NULL DEFAULT 0,
         sessions_completed INTEGER NOT NULL DEFAULT 0,
         streak_days INTEGER NOT NULL DEFAULT 0,
+        steps INTEGER,
+        sleep_minutes INTEGER,
         updated_at INTEGER NOT NULL
     )
     """,
@@ -94,6 +96,62 @@ SCHEMA_STATEMENTS = [
         updated_at INTEGER NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS mail_items (
+        message_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        account_label TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        urgency_score INTEGER NOT NULL DEFAULT 0,
+        is_high_priority INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NOT NULL DEFAULT '',
+        draft_id TEXT,
+        draft_body TEXT NOT NULL DEFAULT '',
+        draft_status TEXT NOT NULL DEFAULT 'none',
+        received_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_mail_received ON mail_items(received_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS follow_ups (
+        thread_id TEXT PRIMARY KEY,
+        account_label TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        sent_at INTEGER NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        suggested_nudge TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        updated_at INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_followup_status ON follow_ups(status, sent_at ASC)",
+    """
+    CREATE TABLE IF NOT EXISTS captured_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        raw_text TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('task', 'event', 'focus', 'note')),
+        title TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'open',
+        created_at INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_captured_created ON captured_items(created_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS signal_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        dedupe_key TEXT UNIQUE NOT NULL,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_signal_created ON signal_logs(created_at DESC)",
 ]
 
 
@@ -157,6 +215,15 @@ class Database:
         with self._lock:
             for stmt in SCHEMA_STATEMENTS:
                 self._execute(stmt)
+            # Safe idempotent migrations for pre-Phase-3 daily_stats tables
+            for col_sql in (
+                "ALTER TABLE daily_stats ADD COLUMN steps INTEGER",
+                "ALTER TABLE daily_stats ADD COLUMN sleep_minutes INTEGER",
+            ):
+                try:
+                    self._execute(col_sql)
+                except Exception:
+                    pass
             self._conn.commit()
 
     def local_date_str(self, ts: int | None = None) -> str:
@@ -380,8 +447,77 @@ class Database:
             "focus_minutes": 0,
             "sessions_completed": 0,
             "streak_days": streak,
+            "steps": None,
+            "sleep_minutes": None,
             "updated_at": ts,
         }
+
+    def upsert_health_metrics(
+        self,
+        steps: int | None = None,
+        sleep_minutes: int | None = None,
+        date_local: str | None = None,
+        now_ts: int | None = None,
+    ) -> dict[str, Any]:
+        ts = now_ts or int(time.time())
+        target_date = date_local or self.local_date_str(ts)
+        with self._lock:
+            existing = _row_to_dict(
+                self._execute("SELECT * FROM daily_stats WHERE date_local = ?", (target_date,))
+            )
+            if existing:
+                new_steps = steps if steps is not None else existing.get("steps")
+                new_sleep = sleep_minutes if sleep_minutes is not None else existing.get("sleep_minutes")
+                self._execute(
+                    "UPDATE daily_stats SET steps = ?, sleep_minutes = ?, updated_at = ? WHERE date_local = ?",
+                    (new_steps, new_sleep, ts, target_date),
+                    commit=True,
+                )
+            else:
+                base = self.get_daily_stats(ts)
+                streak = base["streak_days"] if target_date == base["date_local"] else 0
+                self._execute(
+                    """
+                    INSERT INTO daily_stats
+                        (date_local, focus_minutes, sessions_completed, streak_days, steps, sleep_minutes, updated_at)
+                    VALUES (?, 0, 0, ?, ?, ?, ?)
+                    """,
+                    (target_date, streak, steps, sleep_minutes, ts),
+                    commit=True,
+                )
+            row = _row_to_dict(
+                self._execute("SELECT * FROM daily_stats WHERE date_local = ?", (target_date,))
+            )
+            assert row is not None
+            return row
+
+    # ---- Phase 3: Signal Logs ----
+
+    def log_signal(
+        self,
+        dedupe_key: str,
+        category: str,
+        title: str,
+        detail: str,
+        now_ts: int | None = None,
+    ) -> bool:
+        ts = now_ts or int(time.time())
+        cur = self._execute(
+            """
+            INSERT OR IGNORE INTO signal_logs (dedupe_key, category, title, detail, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (dedupe_key, category[:24], title[:120], detail[:600], ts),
+            commit=True,
+        )
+        return cur.rowcount > 0
+
+    def list_signals(self, limit: int = 15) -> list[dict[str, Any]]:
+        cur = self._execute(
+            "SELECT * FROM signal_logs ORDER BY created_at DESC, id DESC LIMIT ?",
+            (int(limit),),
+        )
+        return _rows_to_dicts(cur)
 
     # ---- Display alerts & deduplication ----
 
@@ -607,3 +743,198 @@ class Database:
         cur = self._execute("SELECT last_run_at FROM scheduler_jobs WHERE job_id = ?", (job_id,))
         row = _row_to_dict(cur)
         return int(row["last_run_at"]) if (row and row["last_run_at"] is not None) else None
+
+    # ---- Phase 2: Mail Triage & Drafts ----
+
+    def upsert_mail_item(
+        self,
+        message_id: str,
+        thread_id: str,
+        account_label: str,
+        sender: str,
+        subject: str,
+        urgency_score: int,
+        is_high_priority: bool,
+        summary: str,
+        draft_id: str | None = None,
+        draft_body: str = "",
+        draft_status: str = "none",
+        received_at: int | None = None,
+        now_ts: int | None = None,
+    ) -> None:
+        ts = now_ts or int(time.time())
+        rec = received_at or ts
+        self._execute(
+            """
+            INSERT INTO mail_items
+                (message_id, thread_id, account_label, sender, subject, urgency_score,
+                 is_high_priority, summary, draft_id, draft_body, draft_status, received_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(message_id) DO UPDATE SET
+                urgency_score = excluded.urgency_score,
+                is_high_priority = excluded.is_high_priority,
+                summary = excluded.summary,
+                draft_id = COALESCE(excluded.draft_id, mail_items.draft_id),
+                draft_body = CASE WHEN excluded.draft_body != '' THEN excluded.draft_body ELSE mail_items.draft_body END,
+                draft_status = CASE WHEN excluded.draft_status != 'none' THEN excluded.draft_status ELSE mail_items.draft_status END,
+                updated_at = excluded.updated_at
+            """,
+            (
+                message_id,
+                thread_id,
+                account_label,
+                sender[:120],
+                subject[:200],
+                int(urgency_score),
+                1 if is_high_priority else 0,
+                summary[:500],
+                draft_id,
+                draft_body[:4000],
+                draft_status,
+                rec,
+                ts,
+            ),
+            commit=True,
+        )
+
+    def list_mail_items(self, limit: int = 15) -> list[dict[str, Any]]:
+        cur = self._execute(
+            "SELECT * FROM mail_items ORDER BY received_at DESC, updated_at DESC LIMIT ?",
+            (int(limit),),
+        )
+        return _rows_to_dicts(cur)
+
+    def count_ready_drafts(self) -> int:
+        cur = self._execute("SELECT COUNT(*) AS cnt FROM mail_items WHERE draft_status = 'ready'")
+        row = _row_to_dict(cur)
+        return int(row["cnt"]) if row else 0
+
+    def dismiss_draft(self, message_id: str, now_ts: int | None = None) -> bool:
+        ts = now_ts or int(time.time())
+        cur = self._execute(
+            "UPDATE mail_items SET draft_status = 'dismissed', updated_at = ? WHERE message_id = ?",
+            (ts, message_id),
+            commit=True,
+        )
+        return cur.rowcount > 0
+
+    # ---- Phase 2: Follow-Up Radar ----
+
+    def upsert_follow_up(
+        self,
+        thread_id: str,
+        account_label: str,
+        recipient: str,
+        subject: str,
+        sent_at: int,
+        reason: str,
+        suggested_nudge: str,
+        status: str = "open",
+        now_ts: int | None = None,
+    ) -> None:
+        ts = now_ts or int(time.time())
+        self._execute(
+            """
+            INSERT INTO follow_ups
+                (thread_id, account_label, recipient, subject, sent_at, reason, suggested_nudge, status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(thread_id) DO UPDATE SET
+                recipient = excluded.recipient,
+                subject = excluded.subject,
+                sent_at = excluded.sent_at,
+                reason = excluded.reason,
+                suggested_nudge = excluded.suggested_nudge,
+                status = CASE WHEN follow_ups.status = 'dismissed' THEN 'dismissed' ELSE excluded.status END,
+                updated_at = excluded.updated_at
+            """,
+            (
+                thread_id,
+                account_label,
+                recipient[:120],
+                subject[:200],
+                int(sent_at),
+                reason[:300],
+                suggested_nudge[:1000],
+                status,
+                ts,
+            ),
+            commit=True,
+        )
+
+    def resolve_follow_up(self, thread_id: str, status: str = "resolved", now_ts: int | None = None) -> bool:
+        ts = now_ts or int(time.time())
+        cur = self._execute(
+            "UPDATE follow_ups SET status = ?, updated_at = ? WHERE thread_id = ?",
+            (status, ts, thread_id),
+            commit=True,
+        )
+        return cur.rowcount > 0
+
+    def list_follow_ups(self, status: str = "open", limit: int = 20) -> list[dict[str, Any]]:
+        cur = self._execute(
+            "SELECT * FROM follow_ups WHERE status = ? ORDER BY sent_at ASC LIMIT ?",
+            (status, int(limit)),
+        )
+        return _rows_to_dicts(cur)
+
+    # ---- Phase 2: Second Brain Capture ----
+
+    def add_captured_item(
+        self,
+        raw_text: str,
+        kind: str,
+        title: str,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        status: str = "open",
+        now_ts: int | None = None,
+    ) -> dict[str, Any]:
+        ts = now_ts or int(time.time())
+        with self._lock:
+            cur = self._execute(
+                """
+                INSERT INTO captured_items (raw_text, kind, title, tags_json, metadata_json, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    raw_text[:1000],
+                    kind,
+                    title[:120],
+                    json.dumps(tags or []),
+                    json.dumps(metadata or {}),
+                    status,
+                    ts,
+                ),
+                commit=True,
+            )
+            item_id = cur.lastrowid
+            row = _row_to_dict(self._execute("SELECT * FROM captured_items WHERE id = ?", (item_id,)))
+            assert row is not None
+            return self._decode_captured(row)
+
+    def _decode_captured(self, row: dict[str, Any]) -> dict[str, Any]:
+        out = dict(row)
+        out["tags"] = json.loads(out.pop("tags_json", "[]") or "[]")
+        out["metadata"] = json.loads(out.pop("metadata_json", "{}") or "{}")
+        return out
+
+    def list_captured_items(self, limit: int = 25) -> list[dict[str, Any]]:
+        cur = self._execute(
+            "SELECT * FROM captured_items ORDER BY created_at DESC, id DESC LIMIT ?",
+            (int(limit),),
+        )
+        return [self._decode_captured(r) for r in _rows_to_dicts(cur)]
+
+    def toggle_captured_item(self, item_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = _row_to_dict(self._execute("SELECT * FROM captured_items WHERE id = ?", (item_id,)))
+            if not row:
+                return None
+            new_status = "done" if row["status"] != "done" else "open"
+            self._execute(
+                "UPDATE captured_items SET status = ? WHERE id = ?",
+                (new_status, item_id),
+                commit=True,
+            )
+            updated = _row_to_dict(self._execute("SELECT * FROM captured_items WHERE id = ?", (item_id,)))
+            return self._decode_captured(updated) if updated else None
