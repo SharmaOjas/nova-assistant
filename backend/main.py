@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -22,7 +22,7 @@ from backend.config import Settings, get_settings
 from backend.db import Database
 from backend.gmail_service import scan_sent_followups, sync_gmail_triage
 from backend.scheduler import create_scheduler, hydrate_and_recover
-from backend.state_machine import clean_oled_text, compute_display_state, get_active_screen_override
+from backend.state_machine import clean_oled_text, compute_display_state, display_signature, get_active_screen_override
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 
@@ -93,6 +93,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        app.state.event_loop = asyncio.get_running_loop()
+        app.state.display_event = asyncio.Event()
+        db.set_change_callback(notify_display)
         await hydrate_and_recover(db, settings)
         scheduler = create_scheduler(db, settings)
         scheduler.start()
@@ -102,12 +105,23 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            db.set_change_callback(None)
             scheduler.shutdown(wait=False)
             db.close()
 
     app = FastAPI(title="Nova Cloud Brain", version="1.0.0", lifespan=lifespan)
     app.state.db = db
     app.state.settings = settings
+    app.state.display_seq = 0
+    app.state.display_event = None
+    app.state.event_loop = None
+
+    def notify_display() -> None:
+        app.state.display_seq += 1
+        loop = app.state.event_loop
+        ev = app.state.display_event
+        if loop is not None and ev is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(ev.set)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -118,8 +132,36 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return HTMLResponse(STATIC_INDEX.read_text(encoding="utf-8"))
 
     @app.get("/api/display", dependencies=[Depends(require_nova_key)])
-    def get_display() -> dict[str, Any]:
-        return compute_display_state(db, settings)
+    async def get_display(
+        response: Response,
+        wait: int = Query(default=0, ge=0, le=20),
+        since: str = Query(default="", max_length=64),
+    ) -> dict[str, Any]:
+        payload = await asyncio.to_thread(compute_display_state, db, settings)
+        sig = display_signature(payload)
+        if wait > 0 and since and sig == since and app.state.display_event is not None:
+            ttl = int(payload.get("ttl_seconds") or wait)
+            max_wait = min(wait, max(1, ttl)) if payload.get("mode") != "eyes" else wait
+            deadline = time.monotonic() + max_wait
+            while sig == since:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                ev = app.state.display_event
+                seq_before = app.state.display_seq
+                ev.clear()
+                if app.state.display_seq != seq_before:
+                    payload = await asyncio.to_thread(compute_display_state, db, settings)
+                    sig = display_signature(payload)
+                    continue
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=rem)
+                except asyncio.TimeoutError:
+                    break
+                payload = await asyncio.to_thread(compute_display_state, db, settings)
+                sig = display_signature(payload)
+        response.headers["X-Display-Hash"] = sig
+        return payload
 
     @app.websocket("/ws/display")
     async def ws_display(
@@ -134,11 +176,19 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         last_payload: dict[str, Any] | None = None
         try:
             while True:
-                payload = compute_display_state(db, settings)
+                payload = await asyncio.to_thread(compute_display_state, db, settings)
                 if payload != last_payload:
                     await websocket.send_json(payload)
                     last_payload = payload
-                await asyncio.sleep(2.0)
+                ev = app.state.display_event
+                if ev is not None:
+                    ev.clear()
+                    try:
+                        await asyncio.wait_for(ev.wait(), timeout=5.0)
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(2.0)
         except WebSocketDisconnect:
             return
 

@@ -200,3 +200,11 @@ def test_manual_screen_override_modes_and_auto_clear(tmp_path):
         r_auto = client.post("/api/screen", json={"screen": "auto"}, headers=hdr)
         assert r_auto.status_code == 200
         assert client.get("/api/state", headers=hdr).json()["screen_override"] == "auto"
+
+        # Long-poll signature header returns cleanly and wakes immediately when changed
+        r_disp = client.get("/api/display", headers=hdr)
+        sig = r_disp.headers.get("X-Display-Hash")
+        assert sig and len(sig) == 12
+        r_changed = client.get("/api/display?wait=5&since=stale_hash", headers=hdr)
+        assert r_changed.status_code == 200
+        assert r_changed.headers.get("X-Display-Hash") == sig

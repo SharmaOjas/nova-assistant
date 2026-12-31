@@ -19,15 +19,25 @@ Mood parseMood(const char* name) {
 void cloudTask(void*) {
   int backoffIdx = 0;
   unsigned long nextPollAt = 0;
+  char lastHash[32] = "";
+  WiFiClientSecure client;
+  client.setInsecure();  // TLS transport to Render without bundling rotating root CAs
+  HTTPClient http;
+  http.setReuse(true);   // keep TLS session alive so long-poll updates arrive in ~0.3s
+  const char* hdrKeys[] = {"X-Display-Hash"};
+  http.collectHeaders(hdrKeys, 1);
 
   for (;;) {
     unsigned long now = millis();
     if ((long)(now - nextPollAt) < 0) {
-      vTaskDelay(pdMS_TO_TICKS(250));
+      vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
 
     if (!WiFi.isConnected() || !strlen(CLOUD_URL)) {
+      http.end();
+      client.stop();
+      lastHash[0] = 0;
       xSemaphoreTake(lock, portMAX_DELAY);
       cloudState.online = false;
       xSemaphoreGive(lock);
@@ -36,21 +46,49 @@ void cloudTask(void*) {
       continue;
     }
 
+    bool canLongPoll = lastHash[0] != 0 && cloudState.online;
+    char url[192];
+    if (canLongPoll) {
+      snprintf(url, sizeof(url), "%s?wait=12&since=%s", CLOUD_URL, lastHash);
+    } else {
+      strlcpy(url, CLOUD_URL, sizeof(url));
+    }
+
     int code = -1;
     String body;
-    {
-      WiFiClientSecure client;
-      client.setInsecure();  // TLS transport to Render without bundling rotating root CAs
-      HTTPClient http;
-      http.setReuse(false);
-      http.setConnectTimeout(4500);  // non-blocking short timeout (4.5s)
-      http.setTimeout(4500);
-      if (http.begin(client, CLOUD_URL)) {
-        if (strlen(NOVA_API_KEY)) http.addHeader("X-Nova-Key", NOVA_API_KEY);
-        code = http.GET();
-        if (code == 200) body = http.getString();
-        http.end();
+    http.setConnectTimeout(4500);
+    http.setTimeout(canLongPoll ? 16000 : 4500);
+    if (http.begin(client, url)) {
+      if (strlen(NOVA_API_KEY)) http.addHeader("X-Nova-Key", NOVA_API_KEY);
+      code = http.GET();
+      if (code == 200) {
+        body = http.getString();
+        String h = http.header("X-Display-Hash");
+        if (h.length()) strlcpy(lastHash, h.c_str(), sizeof(lastHash));
       }
+      if (code < 0) {
+        http.end();
+        client.stop();
+        lastHash[0] = 0;
+        // If a kept-alive TLS socket was closed by Render, retry once immediately on a fresh socket
+        if (canLongPoll) {
+          http.setTimeout(4500);
+          if (http.begin(client, CLOUD_URL)) {
+            if (strlen(NOVA_API_KEY)) http.addHeader("X-Nova-Key", NOVA_API_KEY);
+            code = http.GET();
+            if (code == 200) {
+              body = http.getString();
+              String h = http.header("X-Display-Hash");
+              if (h.length()) strlcpy(lastHash, h.c_str(), sizeof(lastHash));
+            }
+          }
+        }
+      }
+    }
+    if (code != 200) {
+      http.end();
+      client.stop();
+      lastHash[0] = 0;
     }
 
     if (code == 200 && body.length()) {
@@ -81,11 +119,8 @@ void cloudTask(void*) {
         xSemaphoreGive(lock);
 
         backoffIdx = 0;
-        unsigned long waitMs = CLOUD_POLL_MS;
-        if (ttlSec > 0 && (unsigned long)ttlSec * 1000UL < CLOUD_POLL_MS) {
-          waitMs = max(5000UL, (unsigned long)ttlSec * 1000UL);
-        }
-        nextPollAt = millis() + waitMs;
+        // Re-arm long-poll right away when server returned X-Display-Hash; else fall back to 15s poll
+        nextPollAt = millis() + (lastHash[0] ? 80UL : CLOUD_POLL_MS);
         continue;
       }
     }

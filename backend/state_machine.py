@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from datetime import datetime
@@ -27,6 +28,18 @@ def is_night_hour(hour: int, start_hour: int, end_hour: int) -> bool:
     if start_hour < end_hour:
         return start_hour <= hour < end_hour
     return hour >= start_hour or hour < end_hour
+
+
+def display_signature(payload: dict[str, Any]) -> str:
+    """Compact signature for long-polling; ignores Focus countdown seconds since ESP32 ticks locally."""
+    title = str(payload.get("title", ""))
+    if payload.get("mode") == "focus" and ("FOCUS" in title or "BREAK" in title):
+        title = title.split(" ", 1)[-1]
+    raw = (
+        f"{payload.get('mode')}|{payload.get('mood')}|{payload.get('icon')}|"
+        f"{title}|{payload.get('subtitle')}|{payload.get('priority')}"
+    )
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
 
 
 def get_active_screen_override(db: Database, now_ts: int | None = None) -> tuple[str, int]:

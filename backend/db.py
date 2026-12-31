@@ -178,6 +178,17 @@ class Database:
         self._conn = self._connect()
         self._cache: dict[str, tuple[float, Any]] = {}
         self._cache_ttl = 15.0
+        self._on_change: Any = None
+
+    def set_change_callback(self, cb: Any) -> None:
+        self._on_change = cb
+
+    def _notify_change(self) -> None:
+        if self._on_change is not None:
+            try:
+                self._on_change()
+            except Exception:
+                pass
 
     _MISS = object()
 
@@ -289,6 +300,7 @@ class Database:
             if cached is not self._MISS:
                 cached[key] = value
                 self._cache_set("settings", cached)
+        self._notify_change()
 
     # ---- Focus sessions & daily stats ----
 
@@ -302,6 +314,7 @@ class Database:
             )
             row = _row_to_dict(cur)
             self._cache_set("active_focus", row)
+            self._notify_change()
             return dict(row) if row else None
 
     def start_focus(
@@ -335,6 +348,7 @@ class Database:
             )
             assert row is not None
             self._cache_set("active_focus", row)
+            self._notify_change()
             return dict(row)
 
     def pause_or_resume_focus(self, now_ts: int | None = None) -> dict[str, Any] | None:
@@ -358,7 +372,9 @@ class Database:
                     commit=True,
                 )
             self._cache_del("active_focus")
-            return self.get_active_focus()
+            out = self.get_active_focus()
+        self._notify_change()
+        return out
 
     def stop_focus(self, now_ts: int | None = None) -> dict[str, Any] | None:
         ts = now_ts or int(time.time())
@@ -381,6 +397,7 @@ class Database:
                 commit=True,
             )
             self._cache_set("active_focus", None)
+            self._notify_change()
             return session
 
     def _add_focus_progress(
@@ -547,6 +564,7 @@ class Database:
             )
             assert row is not None
             self._cache_set(f"daily_stats:{target_date}", row)
+            self._notify_change()
             return dict(row)
 
     # ---- Phase 3: Signal Logs ----
@@ -629,6 +647,7 @@ class Database:
                 )
                 return int(existing["id"]) if existing else None
             self._cache_del("alerts")
+            self._notify_change()
             return int(cur.lastrowid)
 
     def get_active_alerts(self, min_priority: int = 0, now_ts: int | None = None) -> list[dict[str, Any]]:
@@ -659,6 +678,7 @@ class Database:
         )
         if cur.rowcount > 0:
             self._cache_del("alerts")
+            self._notify_change()
         return cur.rowcount > 0
 
     def prune_expired(self, now_ts: int | None = None) -> None:
@@ -705,6 +725,7 @@ class Database:
                 commit=True,
             )
             self._cache_del("calendar")
+        self._notify_change()
 
     def replace_upcoming_calendar_events(self, events: list[dict[str, Any]], now_ts: int | None = None) -> None:
         ts = now_ts or int(time.time())
@@ -733,6 +754,7 @@ class Database:
                 )
             self._conn.commit()
             self._cache_del("calendar")
+        self._notify_change()
 
     def _cached_calendar_events(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -878,6 +900,7 @@ class Database:
             commit=True,
         )
         self._cache_del("mail_items", "ready_drafts")
+        self._notify_change()
 
     def list_mail_items(self, limit: int = 15) -> list[dict[str, Any]]:
         with self._lock:
@@ -909,6 +932,7 @@ class Database:
         )
         if cur.rowcount > 0:
             self._cache_del("mail_items", "ready_drafts")
+            self._notify_change()
         return cur.rowcount > 0
 
     # ---- Phase 2: Follow-Up Radar ----
