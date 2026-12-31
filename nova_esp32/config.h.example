@@ -1,0 +1,26 @@
+#pragma once
+// ===================== YOUR SETTINGS =====================
+// Copy this file to config.h and fill in your real credentials.
+// config.h is gitignored so secrets are never committed.
+
+#define WIFI_NAME "YOUR_WIFI_SSID"
+#define WIFI_PASS "YOUR_WIFI_PASSWORD"
+
+// Password Arduino IDE asks for when uploading over Wi-Fi (OTA)
+#define OTA_PASSWORD "change-me"
+
+// Cloud backend (Render FastAPI) + X-Nova-Key header
+#define CLOUD_URL "https://nova-assistant-jwl3.onrender.com/api/display"
+#define NOVA_API_KEY "replace-with-strong-random-key"
+
+// Fallback timezone when offline (POSIX TZ string)
+#define TIMEZONE "IST-5:30"
+
+// Optional legacy local modules (0 = disabled to save TLS heap and match fixed hardware)
+#define ENABLE_TOUCH 0
+#define ENABLE_BLE   0
+#define ENABLE_RADAR 0
+
+#if ENABLE_RADAR
+const float HOME_LAT = 19.1360, HOME_LON = 72.8540;
+#endif

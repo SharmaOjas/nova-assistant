@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0b0d12">
+  <title>Nova Cloud</title>
+  <style>
+    :root { --bg:#0b0d12; --card:#151922; --line:#252b38; --text:#e8ecf3; --dim:#8a93a6; --acc:#5eead4; --ink:#04211d; --warn:#f59e0b; }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+    body { margin:auto; background:var(--bg); color:var(--text); font:16px -apple-system,system-ui,sans-serif; padding:16px 14px 40px; max-width:560px; }
+    header { display:flex; align-items:center; gap:10px; }
+    h1 { font-size:28px; margin:0; }
+    .dot { width:10px; height:10px; border-radius:50%; background:#e5484d; flex:none; }
+    .dot.on { background:var(--acc); box-shadow:0 0 10px var(--acc); }
+    #clock { margin-left:auto; font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }
+    .sub { color:var(--dim); font-size:14px; margin:4px 0 14px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:14px; margin-bottom:12px; }
+    .card h2 { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; }
+    .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+    button { font:inherit; font-size:15px; color:var(--text); background:#1f2531; border:1px solid var(--line); border-radius:12px; padding:10px 8px; cursor:pointer; }
+    button:active { transform:scale(.97); }
+    button.on, button.primary { background:var(--acc); color:var(--ink); border-color:var(--acc); font-weight:600; }
+    button:disabled { opacity:.35; cursor:not-allowed; }
+    input, select { font:inherit; color:var(--text); background:#0f1218; border:1px solid var(--line); border-radius:12px; padding:10px 12px; width:100%; }
+    .row { display:flex; gap:8px; align-items:center; margin-top:8px; }
+    .row > * { flex:1; }
+    .chips { display:flex; gap:6px; margin:10px 0; }
+    .chips button { flex:1; padding:8px; }
+    .big { font-size:56px; font-weight:700; text-align:center; font-variant-numeric:tabular-nums; margin:4px 0; }
+    .bar { height:6px; background:#0f1218; border-radius:4px; overflow:hidden; }
+    .bar div { height:100%; background:var(--acc); width:0; transition:width 1s linear; }
+    .muted { color:var(--dim); font-size:14px; }
+    .oled-preview { background:#05070a; border:1px solid var(--line); border-radius:12px; padding:12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .oled-title { font-size:16px; font-weight:700; letter-spacing:.04em; color:var(--acc); }
+    .oled-sub { font-size:14px; color:var(--text); margin-top:4px; }
+    .item { display:flex; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); align-items:center; }
+    .item:last-child { border:0; }
+    .item .r { margin-left:auto; color:var(--dim); font-size:13px; }
+    label { display:block; color:var(--dim); font-size:13px; margin:10px 0 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="dot" id="dot"></span>
+    <h1>Nova</h1>
+    <span id="clock">--:--</span>
+  </header>
+  <div class="sub" id="status">Connecting...</div>
+
+  <div class="card" id="authCard" style="display:none">
+    <h2>Connect Key</h2>
+    <div class="row" style="margin:0">
+      <input id="apiKeyInput" type="password" placeholder="Enter NOVA_API_KEY">
+      <button class="primary" id="saveKeyBtn" style="flex:0 0 88px">Unlock</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>OLED Screen <span id="modeBadge">-</span></h2>
+    <div class="oled-preview">
+      <div class="oled-title" id="oledTitle">EYES · HAPPY</div>
+      <div class="oled-sub" id="oledSub">Idle</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Focus <span id="fphase">ready</span></h2>
+    <input id="task" placeholder="What are you working on?" maxlength="40">
+    <div class="chips" id="mins"></div>
+    <div class="big" id="ftime">25:00</div>
+    <div class="bar"><div id="fbar"></div></div>
+    <div class="row">
+      <button class="primary" id="fstart">Start</button>
+      <button id="fpause">Pause</button>
+      <button id="fstop">Stop</button>
+    </div>
+    <p class="muted" id="fstats">Today: 0m · Streak: 0d</p>
+  </div>
+
+  <div class="card">
+    <h2>Push Micro-Alert (18s)</h2>
+    <div class="row" style="margin:0">
+      <input id="alertTitle" placeholder="Title (max 21 chars)" maxlength="21">
+    </div>
+    <div class="row">
+      <input id="alertSub" placeholder="Subtitle (max 21 chars)" maxlength="21">
+      <button class="primary" id="sendAlert" style="flex:0 0 88px">Flash</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Next Calendar Event <button id="syncCal" style="padding:3px 10px;font-size:12px">Sync</button></h2>
+    <div id="calBox" class="muted">No upcoming events</div>
+  </div>
+
+  <div class="card">
+    <h2>Mood</h2>
+    <div class="grid3" id="moods"></div>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary style="cursor:pointer"><h2 style="margin:0">Settings <span>&#9662;</span></h2></summary>
+      <label>Night mode (sleepy eyes)</label>
+      <div class="row" style="margin:0">
+        <select id="s_night"><option value="1">On</option><option value="0">Off</option></select>
+        <select id="s_ns"></select>
+        <select id="s_ne"></select>
+      </div>
+      <label>Calendar lead window (minutes before event)</label>
+      <input id="s_lead" type="number" min="1" max="60">
+      <div class="row">
+        <button class="primary" id="saveSet">Save settings</button>
+        <button id="resetKey" style="flex:0 0 110px">Change Key</button>
+      </div>
+    </details>
+  </div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const MOODS = [['happy','Happy'],['love','Love'],['surprised','Wow'],['tired','Tired'],['angry','Focused'],['sleepy','Sleepy']];
+    let fmin = 25, S = null, syncedAt = 0, loaded = false;
+
+    const getKey = () => localStorage.getItem('nova_api_key') || '';
+    const hdrs = () => ({ 'Content-Type': 'application/json', 'X-Nova-Key': getKey() });
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, { ...opts, headers: { ...hdrs(), ...(opts.headers || {}) } });
+      if (res.status === 401 || res.status === 503) {
+        $('authCard').style.display = '';
+        $('dot').classList.remove('on');
+        $('status').textContent = 'Enter X-Nova-Key to unlock';
+        throw new Error('auth');
+      }
+      $('authCard').style.display = 'none';
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'request failed');
+      return data;
+    }
+
+    for (const m of [15, 25, 45, 60]) {
+      const b = document.createElement('button');
+      b.textContent = m + ' min';
+      b.dataset.m = m;
+      b.onclick = () => { fmin = m; paintMins(); tick(); };
+      $('mins').appendChild(b);
+    }
+    const paintMins = () => { for (const b of $('mins').children) b.classList.toggle('on', +b.dataset.m === fmin); };
+    paintMins();
+
+    for (const [k, label] of MOODS) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.dataset.k = k;
+      b.onclick = () => api('/api/mood', { method: 'POST', body: JSON.stringify({ mood: k, seconds: 30 }) }).then(refresh);
+      $('moods').appendChild(b);
+    }
+
+    for (let h = 0; h < 24; h++) {
+      for (const id of ['s_ns', 's_ne']) $(id).add(new Option(String(h).padStart(2, '0') + ':00', h));
+    }
+
+    $('saveKeyBtn').onclick = () => {
+      localStorage.setItem('nova_api_key', $('apiKeyInput').value.trim());
+      $('apiKeyInput').value = '';
+      refresh();
+    };
+    $('resetKey').onclick = () => { localStorage.removeItem('nova_api_key'); $('authCard').style.display = ''; };
+
+    $('fstart').onclick = () => api('/api/focus/start', { method: 'POST', body: JSON.stringify({ minutes: fmin, task: $('task').value || 'Focus' }) }).then(refresh);
+    $('fpause').onclick = () => api('/api/focus/pause', { method: 'POST' }).then(refresh);
+    $('fstop').onclick = () => api('/api/focus/stop', { method: 'POST' }).then(refresh);
+
+    $('sendAlert').onclick = () => {
+      const title = $('alertTitle').value.trim();
+      if (!title) return;
+      api('/api/alerts', {
+        method: 'POST',
+        body: JSON.stringify({ title, subtitle: $('alertSub').value.trim(), priority: 90, ttl_seconds: 18, icon: 'bell', mood: 'surprised' })
+      }).then(() => { $('alertTitle').value = ''; $('alertSub').value = ''; refresh(); });
+    };
+
+    $('syncCal').onclick = () => api('/api/calendar/sync', { method: 'POST' }).then(refresh);
+
+    $('saveSet').onclick = () => api('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        night_enabled: $('s_night').value === '1',
+        night_start_hour: +$('s_ns').value,
+        night_end_hour: +$('s_ne').value,
+        calendar_plan_lead_minutes: +$('s_lead').value || 15
+      })
+    }).then(() => { $('saveSet').textContent = 'Saved'; setTimeout(() => $('saveSet').textContent = 'Save settings', 1500); refresh(); });
+
+    const mmss = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+
+    function render(s) {
+      S = s; syncedAt = Date.now();
+      $('dot').classList.add('on');
+      $('clock').textContent = s.local_time;
+      $('status').textContent = `${s.stats.focus_minutes}m focused today · ${s.stats.sessions_completed} sessions · ${s.stats.streak_days}d streak`;
+
+      const d = s.display;
+      $('modeBadge').textContent = `${d.mode.toUpperCase()} · P${d.priority}`;
+      $('oledTitle').textContent = d.title || `${d.mode.toUpperCase()} · ${d.mood.toUpperCase()}`;
+      $('oledSub').textContent = d.subtitle || `mood=${d.mood} · icon=${d.icon}`;
+
+      const f = s.focus;
+      $('fphase').textContent = !f ? 'ready' : f.paused ? 'paused' : f.phase;
+      $('fstart').disabled = !!f;
+      $('fpause').disabled = !f;
+      $('fstop').disabled = !f;
+      $('fpause').textContent = f && f.paused ? 'Resume' : 'Pause';
+      if (f && f.task && document.activeElement !== $('task')) $('task').value = f.task;
+      $('fstats').textContent = `Today: ${s.stats.focus_minutes} min · ${s.stats.sessions_completed} sessions · Streak: ${s.stats.streak_days} days`;
+
+      for (const b of $('moods').children) b.classList.toggle('on', b.dataset.k === d.mood);
+
+      if (s.next_event) {
+        const dt = new Date(s.next_event.start_ts * 1000);
+        const hm = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        $('calBox').innerHTML = `<div class="item"><b>${s.next_event.title}</b><span class="r">${hm}</span></div>`;
+      } else {
+        $('calBox').textContent = 'No upcoming events';
+      }
+
+      if (!loaded) {
+        $('s_night').value = s.settings.night_enabled ? '1' : '0';
+        $('s_ns').value = String(s.settings.night_start_hour);
+        $('s_ne').value = String(s.settings.night_end_hour);
+        $('s_lead').value = String(s.settings.calendar_plan_lead_minutes);
+        loaded = true;
+      }
+      tick();
+    }
+
+    function tick() {
+      if (!S) return;
+      const f = S.focus;
+      let left = !f ? fmin * 60 : f.paused ? f.remaining_sec : Math.max(0, f.remaining_sec - Math.floor((Date.now() - syncedAt) / 1000));
+      $('ftime').textContent = mmss(left);
+      $('fbar').style.width = !f ? '0%' : (100 * (1 - left / f.duration_sec)) + '%';
+    }
+
+    function refresh() {
+      if (!getKey()) { $('authCard').style.display = ''; $('status').textContent = 'Enter X-Nova-Key to unlock'; return; }
+      api('/api/state').then(render).catch(() => {});
+    }
+
+    refresh();
+    setInterval(refresh, 5000);
+    setInterval(tick, 1000);
+  </script>
+</body>
+</html>
