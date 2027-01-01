@@ -234,9 +234,86 @@ void drawCompactFocusEyes(const CloudDisplay& d) {
 
 void drawMicroCard(const CloudDisplay& d) {
   oled.clearDisplay();
-  bool flash = (strcmp(d.mode, "alert") == 0 || d.priority >= 80) &&
-               (millis() - d.arrivedAt < 1200) && ((millis() / 200) % 2);
+  bool isAlert = (strcmp(d.mode, "alert") == 0 || d.priority >= 80);
+  bool flash = isAlert && (millis() - d.arrivedAt < 1200) && ((millis() / 200) % 2);
   oled.invertDisplay(flash);
+
+  // 1. Desk Clock: big readable time + date
+  if (strcmp(d.mode, "clock") == 0 && d.title[0]) {
+    char tBuf[24];
+    strlcpy(tBuf, d.title, sizeof(tBuf));
+    char* sp = strchr(tBuf, ' ');
+    char ampm[6] = "";
+    if (sp) {
+      *sp = '\0';
+      strlcpy(ampm, sp + 1, sizeof(ampm));
+    }
+    int len = strlen(tBuf);
+    int tx = max(2, (128 - len * 18 - (ampm[0] ? 18 : 0)) / 2) + ox;
+    oled.setTextColor(W);
+    oled.setTextSize(3);
+    oled.setCursor(tx, 10 + oy);
+    oled.print(tBuf);
+    if (ampm[0]) {
+      oled.setTextSize(1);
+      oled.setCursor(tx + len * 18 + 4, 24 + oy);
+      oled.print(ampm);
+    }
+    oled.drawFastHLine(12 + ox, 41 + oy, 104, W);
+    if (d.subtitle[0]) centerText(d.subtitle, 49, 1);
+    return;
+  }
+
+  // 2. Weather: cloud/moon icon + big temperature + details
+  if (strcmp(d.mode, "weather") == 0 && isdigit((unsigned char)d.title[0])) {
+    drawCloudIcon(d.icon, 26 + ox, 22 + oy);
+    char tBuf[24];
+    strlcpy(tBuf, d.title, sizeof(tBuf));
+    char* sp = strchr(tBuf, ' ');
+    char cond[20] = "";
+    if (sp) {
+      *sp = '\0';
+      strlcpy(cond, sp + 1, sizeof(cond));
+    }
+    oled.setTextColor(W);
+    oled.setTextSize(3);
+    oled.setCursor(52 + ox, 10 + oy);
+    oled.print(tBuf);
+    oled.drawFastHLine(10 + ox, 40 + oy, 108, W);
+    if (cond[0]) centerText(cond, 44, 1);
+    if (d.subtitle[0]) centerText(d.subtitle, 54, 1);
+    return;
+  }
+
+  // 3. Stocks: ticker top, big price mid, baseline/entry bottom
+  if (strcmp(d.mode, "stocks") == 0 && d.title[0]) {
+    char tBuf[24];
+    strlcpy(tBuf, d.title, sizeof(tBuf));
+    // Expected format: "SYM PRICE +0.0%"
+    char* p1 = strchr(tBuf, ' ');
+    char* p2 = p1 ? strchr(p1 + 1, ' ') : nullptr;
+    if (p1 && p2) {
+      *p1 = '\0';
+      *p2 = '\0';
+      const char* sym = tBuf;
+      const char* px = p1 + 1;
+      const char* pct = p2 + 1;
+      oled.setTextColor(W);
+      oled.setTextSize(1);
+      oled.setCursor(6 + ox, 4 + oy);
+      oled.print(sym);
+      int pw = strlen(pct) * 6;
+      oled.setCursor(122 - pw + ox, 4 + oy);
+      oled.print(pct);
+      oled.drawFastHLine(6 + ox, 14 + oy, 116, W);
+      centerText(px, 20, 2);
+      oled.drawFastHLine(6 + ox, 41 + oy, 116, W);
+      if (d.subtitle[0]) centerText(d.subtitle, 49, 1);
+      return;
+    }
+  }
+
+  // 4. Default compact card (alerts, plan, mail, radar, message)
   drawCloudIcon(d.icon, 64 + ox, 19 + oy);
   oled.drawFastHLine(12 + ox, 39 + oy, 104, W);
   oled.setTextSize(1);

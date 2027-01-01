@@ -3,225 +3,360 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#0b0d12">
-  <title>Nova Cloud</title>
+  <title>Nova</title>
   <style>
-    :root { --bg:#0b0d12; --card:#151922; --line:#252b38; --text:#e8ecf3; --dim:#8a93a6; --acc:#5eead4; --ink:#04211d; --warn:#f59e0b; --danger:#ef4444; }
+    :root {
+      --bg:#090b10; --card:#131720; --card2:#0d1017; --line:#222836;
+      --text:#f3f5f8; --dim:#8b95a7; --acc:#5eead4; --ink:#071210;
+      --warn:#f59e0b; --err:#f87171;
+    }
     * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-    body { margin:auto; background:var(--bg); color:var(--text); font:16px -apple-system,system-ui,sans-serif; padding:16px 14px 48px; max-width:560px; }
-    header { display:flex; align-items:center; gap:10px; }
-    h1 { font-size:28px; margin:0; }
-    .dot { width:10px; height:10px; border-radius:50%; background:#e5484d; flex:none; }
-    .dot.on { background:var(--acc); box-shadow:0 0 10px var(--acc); }
-    #clock { margin-left:auto; font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }
-    .sub { color:var(--dim); font-size:14px; margin:4px 0 14px; }
-    .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:14px; margin-bottom:12px; }
-    .card h2 { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
-    .grid4 { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
-    .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
-    .grid2 { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-bottom:8px; }
-    button { font:inherit; font-size:15px; color:var(--text); background:#1f2531; border:1px solid var(--line); border-radius:12px; padding:10px 8px; cursor:pointer; }
-    button.sm { font-size:12px; padding:4px 10px; border-radius:8px; }
+    body {
+      margin:0 auto; max-width:480px; min-height:100vh;
+      padding:14px 14px 86px;
+      background:var(--bg); color:var(--text);
+      font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    }
+    header { display:flex; align-items:center; gap:9px; margin-bottom:14px; }
+    .dot { width:9px; height:9px; border-radius:50%; background:var(--err); flex:none; }
+    .dot.on { background:var(--acc); box-shadow:0 0 10px rgba(94,234,212,.6); }
+    h1 { font-size:24px; font-weight:700; margin:0; letter-spacing:-.02em; }
+    .hdr-right { margin-left:auto; text-align:right; }
+    #clock { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; display:block; line-height:1.1; }
+    #hdrSub { font-size:12px; color:var(--dim); }
+
+    .card {
+      background:var(--card); border:1px solid var(--line);
+      border-radius:18px; padding:14px; margin-bottom:12px;
+    }
+    .card-hd {
+      display:flex; justify-content:space-between; align-items:center; gap:8px;
+      margin:0 0 10px; font-size:12px; font-weight:600; letter-spacing:.08em;
+      text-transform:uppercase; color:var(--dim);
+    }
+    .muted { color:var(--dim); font-size:13px; }
+
+    /* OLED realistic preview */
+    .oled-box {
+      background:#040609; border:1px solid #2b3344; border-radius:14px;
+      padding:14px 12px; text-align:center; margin-bottom:10px;
+      font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    }
+    .oled-kicker { font-size:10px; letter-spacing:.12em; color:#64748b; text-transform:uppercase; margin-bottom:4px; }
+    .oled-main { font-size:20px; font-weight:700; color:var(--acc); letter-spacing:.03em; min-height:26px; }
+    .oled-sub { font-size:13px; color:#d8dee9; margin-top:3px; min-height:18px; }
+
+    /* Buttons & Inputs */
+    button {
+      font:inherit; font-size:14px; color:var(--text); background:#1c2230;
+      border:1px solid var(--line); border-radius:11px; padding:9px 10px; cursor:pointer;
+      transition:transform .08s, background .15s, border-color .15s;
+    }
     button:active { transform:scale(.97); }
-    button.on, button.primary { background:var(--acc); color:var(--ink); border-color:var(--acc); font-weight:600; }
+    button.primary, button.on { background:var(--acc); color:var(--ink); border-color:var(--acc); font-weight:600; }
+    button.sm { font-size:12px; padding:5px 10px; border-radius:8px; }
     button:disabled { opacity:.35; cursor:not-allowed; }
-    input, select { font:inherit; color:var(--text); background:#0f1218; border:1px solid var(--line); border-radius:12px; padding:10px 12px; width:100%; }
-    .row { display:flex; gap:8px; align-items:center; margin-top:8px; }
+    input, select {
+      font:inherit; font-size:14px; color:var(--text); background:var(--card2);
+      border:1px solid var(--line); border-radius:11px; padding:10px 12px; width:100%;
+    }
+    .row { display:flex; gap:8px; align-items:center; }
     .row > * { flex:1; }
-    .chips { display:flex; gap:6px; margin:10px 0; }
-    .chips button { flex:1; padding:8px; }
-    .big { font-size:56px; font-weight:700; text-align:center; font-variant-numeric:tabular-nums; margin:4px 0; }
-    .bar { height:6px; background:#0f1218; border-radius:4px; overflow:hidden; }
-    .bar div { height:100%; background:var(--acc); width:0; transition:width 1s linear; }
-    .muted { color:var(--dim); font-size:14px; }
-    .oled-preview { background:#05070a; border:1px solid var(--line); border-radius:12px; padding:12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
-    .oled-title { font-size:16px; font-weight:700; letter-spacing:.04em; color:var(--acc); }
-    .oled-sub { font-size:14px; color:var(--text); margin-top:4px; }
+    .mt8 { margin-top:8px; }
+    .grid4 { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+    .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:7px; }
+    .chips { display:flex; gap:6px; margin:8px 0; }
+    .chips button { flex:1; padding:7px 4px; font-size:13px; }
+
+    /* Timer */
+    .timer-num { font-size:44px; font-weight:700; text-align:center; font-variant-numeric:tabular-nums; letter-spacing:-.02em; margin:4px 0; }
+    .bar { height:5px; background:var(--card2); border-radius:4px; overflow:hidden; margin-bottom:10px; }
+    .bar > div { height:100%; background:var(--acc); width:0; transition:width 1s linear; }
+
+    /* Lists & Pills */
     .item { padding:10px 0; border-bottom:1px solid var(--line); }
-    .item:last-child { border:0; padding-bottom:0; }
-    .item-top { display:flex; gap:8px; align-items:center; justify-content:space-between; }
-    .badge { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.05em; padding:2px 7px; border-radius:99px; background:#1f2531; color:var(--dim); text-transform:uppercase; }
-    .badge.warn { background:rgba(245,158,11,.18); color:var(--warn); }
-    .badge.acc { background:rgba(94,234,212,.16); color:var(--acc); }
-    .badge.urgent { background:rgba(239,68,68,.18); color:#fca5a5; }
-    .draft-box { margin-top:8px; background:#0b0e14; border:1px solid var(--line); border-radius:10px; padding:9px; font-size:13px; color:#cbd5e1; white-space:pre-wrap; }
-    .stk-wrap { overflow-x:auto; margin:8px 0 10px; }
+    .item:last-child { border-bottom:0; padding-bottom:0; }
+    .item-top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    .pill {
+      display:inline-block; font-size:11px; font-weight:600;
+      padding:2px 8px; border-radius:99px; background:#1c2230; color:var(--dim);
+    }
+    .pill.acc { background:rgba(94,234,212,.15); color:var(--acc); }
+    .pill.warn { background:rgba(245,158,11,.15); color:var(--warn); }
+    .pill.err { background:rgba(248,113,113,.15); color:var(--err); }
+    .done { text-decoration:line-through; color:var(--dim); }
+    .draft-box {
+      margin-top:8px; background:var(--card2); border:1px solid var(--line);
+      border-radius:10px; padding:9px; font-size:13px; color:#cbd5e1; white-space:pre-wrap;
+    }
+
+    /* Stock table */
+    .seg { display:flex; background:var(--card2); border:1px solid var(--line); border-radius:11px; padding:3px; gap:3px; margin-bottom:10px; }
+    .seg button { flex:1; border:0; background:transparent; padding:7px 6px; font-size:13px; border-radius:8px; color:var(--dim); }
+    .seg button.on { background:#1e2636; color:var(--text); font-weight:600; }
+    .stk-wrap { overflow-x:auto; }
     .stk-tbl { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
-    .stk-tbl th { text-align:right; color:var(--dim); font-weight:600; padding:4px 4px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    .stk-tbl th { text-align:right; color:var(--dim); font-weight:600; padding:4px 4px 7px; border-bottom:1px solid var(--line); white-space:nowrap; }
     .stk-tbl th:first-child, .stk-tbl td:first-child { text-align:left; }
-    .stk-tbl td { text-align:right; padding:7px 4px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    .stk-tbl td { text-align:right; padding:8px 4px; border-bottom:1px solid var(--line); white-space:nowrap; }
     .stk-tbl tr:last-child td { border-bottom:0; }
     .stk-sub { display:block; font-size:11px; color:var(--dim); }
     .up { color:var(--acc); }
-    .dn { color:#fca5a5; }
-    .done { text-decoration:line-through; color:var(--dim); }
-    label { display:block; color:var(--dim); font-size:13px; margin:10px 0 4px; }
+    .dn { color:var(--err); }
+
+    /* Bottom Navigation */
+    .tabbar {
+      position:fixed; left:0; right:0; bottom:0;
+      background:rgba(13,16,23,.94); backdrop-filter:blur(14px);
+      border-top:1px solid var(--line);
+      display:flex; justify-content:center; padding:8px 14px calc(8px + env(safe-area-inset-bottom));
+      z-index:50;
+    }
+    .tabbar-inner { width:100%; max-width:480px; display:flex; gap:8px; }
+    .tabbar button {
+      flex:1; background:transparent; border:0; padding:8px 6px; border-radius:12px;
+      color:var(--dim); font-size:13px; font-weight:600;
+    }
+    .tabbar button.on { background:rgba(94,234,212,.14); color:var(--acc); }
+    .view { display:none; }
+    .view.on { display:block; }
+    label { display:block; color:var(--dim); font-size:13px; margin:12px 0 4px; }
   </style>
 </head>
 <body>
   <header>
     <span class="dot" id="dot"></span>
-    <h1>Nova</h1>
-    <span id="clock">--:--</span>
+    <div>
+      <h1>Nova</h1>
+    </div>
+    <div class="hdr-right">
+      <span id="clock">--:--</span>
+      <span id="hdrSub">Connecting...</span>
+    </div>
   </header>
-  <div class="sub" id="status">Connecting...</div>
 
   <div class="card" id="authCard" style="display:none">
-    <h2>Connect Key</h2>
-    <div class="row" style="margin:0">
-      <input id="apiKeyInput" type="password" placeholder="Enter NOVA_API_KEY">
+    <div class="card-hd">Unlock Nova</div>
+    <div class="row">
+      <input id="apiKeyInput" type="password" placeholder="Enter your NOVA_API_KEY">
       <button class="primary" id="saveKeyBtn" style="flex:0 0 88px">Unlock</button>
     </div>
   </div>
 
-  <div class="card">
-    <h2>Screen Control <span id="screenTtl" class="muted">Auto</span></h2>
-    <button class="primary" id="nextPageBtn" style="width:100%;margin-bottom:8px">Next Page &rsaquo;</button>
-    <div class="grid4" id="screenBar"></div>
-  </div>
-
-  <div class="card">
-    <h2>OLED Screen <span id="modeBadge">-</span></h2>
-    <div class="oled-preview">
-      <div class="oled-title" id="oledTitle">EYES · HAPPY</div>
-      <div class="oled-sub" id="oledSub">Idle</div>
+  <!-- TAB 1: HOME -->
+  <section class="view on" id="view-home">
+    <div class="card">
+      <div class="card-hd">
+        <span>OLED Display</span>
+        <span id="screenTtl" class="muted">Auto</span>
+      </div>
+      <div class="oled-box">
+        <div class="oled-kicker" id="oledKicker">EYES</div>
+        <div class="oled-main" id="oledTitle">Happy</div>
+        <div class="oled-sub" id="oledSub">Desk Companion Ready</div>
+      </div>
+      <button class="primary" id="nextPageBtn" style="width:100%;margin-bottom:8px">Next Screen on Nova &rsaquo;</button>
+      <div class="grid4" id="screenBar"></div>
     </div>
-  </div>
 
-  <div class="card">
-    <h2>Second Brain Capture <span id="capResult" class="muted"></span></h2>
-    <div class="row" style="margin:0">
-      <input id="capInput" placeholder="Task, event, note, or 'focus 25m ...'" maxlength="500">
-      <button class="primary" id="capBtn" style="flex:0 0 88px">Save</button>
+    <div class="card">
+      <div class="card-hd">
+        <span>Focus &amp; Tasks</span>
+        <span id="focusMeta" class="muted">0m today</span>
+      </div>
+      <div class="row">
+        <input id="capInput" placeholder="Add task, event, or 'focus 25m study'..." maxlength="500">
+        <button class="primary" id="capBtn" style="flex:0 0 74px">Save</button>
+      </div>
+      <div id="capResult" class="muted" style="margin-top:4px"></div>
+
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+        <div class="row">
+          <input id="task" placeholder="Focus session label..." maxlength="40">
+          <span class="pill" id="fphase">ready</span>
+        </div>
+        <div class="chips" id="mins"></div>
+        <div class="timer-num" id="ftime">25:00</div>
+        <div class="bar"><div id="fbar"></div></div>
+        <div class="row">
+          <button class="primary" id="fstart">Start</button>
+          <button id="fpause">Pause</button>
+          <button id="fstop">Stop</button>
+        </div>
+      </div>
+      <div id="capturedBox" style="margin-top:8px"></div>
     </div>
-  </div>
 
-  <div class="card">
-    <h2>Send to Nova OLED</h2>
-    <div class="row" style="margin:0">
-      <input id="msgText" placeholder="Show a clean note on Nova (max 42 chars)" maxlength="42">
-      <button class="primary" id="sendMsgBtn" style="flex:0 0 88px">Show</button>
+    <div class="card" id="calCard" style="display:none">
+      <div class="card-hd">
+        <span>Next Event</span>
+        <button class="sm" id="syncCal">Refresh</button>
+      </div>
+      <div id="calBox"></div>
     </div>
-    <div class="row">
-      <input id="alertTitle" placeholder="Urgent alert title (max 21)" maxlength="21">
-      <input id="alertSub" placeholder="Subtitle (max 21)" maxlength="21">
-      <button id="sendAlert" style="flex:0 0 76px">Flash</button>
+
+    <div class="card">
+      <div class="card-hd">
+        <span>Inbox Highlights <span id="draftsBadge"></span></span>
+        <button class="sm" id="syncMail">Refresh</button>
+      </div>
+      <div id="mailBox" class="muted">Tap Refresh to check unread mail</div>
     </div>
-  </div>
 
-  <div class="card">
-    <h2>Focus <span id="fphase">ready</span></h2>
-    <input id="task" placeholder="What are you working on?" maxlength="40">
-    <div class="chips" id="mins"></div>
-    <div class="big" id="ftime">25:00</div>
-    <div class="bar"><div id="fbar"></div></div>
-    <div class="row">
-      <button class="primary" id="fstart">Start</button>
-      <button id="fpause">Pause</button>
-      <button id="fstop">Stop</button>
+    <div class="card" id="followupCard" style="display:none">
+      <div class="card-hd">
+        <span>Follow-Ups</span>
+        <button class="sm" id="scanFollowups">Scan</button>
+      </div>
+      <div id="followupBox"></div>
     </div>
-    <p class="muted" id="fstats">Today: 0m · Streak: 0d</p>
-  </div>
 
-  <div class="card">
-    <h2>Signals, Stocks &amp; Weather <span><button class="sm" id="runSignals">Check</button> <button class="sm" id="clearSignals">Clear</button></span></h2>
-    <div id="weatherLine" class="muted" style="margin-bottom:8px">Weather not synced yet</div>
-    <div id="quotesBox"></div>
-    <div id="entriesBox" style="margin:8px 0"></div>
-    <div class="row" style="margin-bottom:10px">
-      <input id="ruleSym" placeholder="Symbol (e.g. BEL)" maxlength="18">
-      <select id="ruleType" style="flex:0 0 112px"><option value="above">&gt;= Entry</option><option value="below">&lt;= Ceiling</option></select>
-      <input id="rulePrice" type="number" step="0.1" placeholder="Price" style="flex:0 0 82px">
-      <button class="sm primary" id="addRuleBtn" style="flex:0 0 60px;padding:9px 6px">Add</button>
+    <div class="card" id="radarCard" style="display:none">
+      <div class="card-hd">
+        <span>Flights Nearby</span>
+        <button class="sm" id="refreshRadar">Scan</button>
+      </div>
+      <div id="radarBox" class="muted">Scanning sky...</div>
     </div>
-    <div id="signalBox" class="muted">No recent signals</div>
-  </div>
 
-  <div class="card">
-    <h2>Inbox Triage &amp; Drafts <span id="draftsBadge"></span> <button class="sm" id="syncMail">Sync</button></h2>
-    <div id="mailBox" class="muted">No triaged emails yet</div>
-  </div>
+    <div class="card" id="healthCard" style="display:none">
+      <div class="card-hd">
+        <span>Activity &amp; Sleep</span>
+        <span id="healthBadge" class="muted"></span>
+      </div>
+      <div id="healthBox"></div>
+      <div class="bar mt8"><div id="stepBar"></div></div>
+    </div>
 
-  <div class="card">
-    <h2>Follow-Up Radar <button class="sm" id="scanFollowups">Scan &gt;48h</button></h2>
-    <div id="followupBox" class="muted">No unanswered follow-ups</div>
-  </div>
+    <div class="card">
+      <div class="card-hd">Send Note &amp; Mood</div>
+      <div class="row">
+        <input id="msgText" placeholder="Send short note to Nova OLED (max 42)" maxlength="42">
+        <button class="primary" id="sendMsgBtn" style="flex:0 0 74px">Send</button>
+      </div>
+      <div class="grid3 mt8" id="moods"></div>
+    </div>
+  </section>
 
-  <div class="card">
-    <h2>Flights Near Home <button class="sm" id="refreshRadar">Scan</button></h2>
-    <div id="radarBox" class="muted">Tap Scan or switch OLED to Radar</div>
-  </div>
+  <!-- TAB 2: STOCKS -->
+  <section class="view" id="view-stocks">
+    <div class="card">
+      <div class="card-hd">
+        <span>Action &amp; Entry Alerts</span>
+        <span>
+          <button class="sm" id="runSignals">Refresh Prices</button>
+          <button class="sm" id="clearSignals">Clear Alerts</button>
+        </span>
+      </div>
+      <div id="entrySummaryBox" class="muted">Loading triggers...</div>
+      <div id="signalBox" class="mt8"></div>
+    </div>
 
-  <div class="card">
-    <h2>Captured Tasks &amp; Notes</h2>
-    <div id="capturedBox" class="muted">Nothing captured yet</div>
-  </div>
+    <div class="card">
+      <div class="card-hd">
+        <span>Stock Tracker</span>
+        <span id="baseLabel" class="muted">vs 29 Dec</span>
+      </div>
+      <div class="seg" id="stockFilterBar">
+        <button class="on" data-tab="core">Core</button>
+        <button data-tab="jan">Jan Setups</button>
+        <button data-tab="all">All Triggers</button>
+      </div>
+      <div id="quotesBox" class="muted">Tap Refresh Prices to load quotes</div>
+      <div id="entriesBox" class="mt8"></div>
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
+        <div class="muted" style="margin-bottom:6px">Add Custom Entry Alert</div>
+        <div class="row">
+          <input id="ruleSym" placeholder="Symbol (e.g. BEL)" maxlength="18">
+          <select id="ruleType" style="flex:0 0 108px">
+            <option value="above">&gt;= Entry</option>
+            <option value="below">&lt;= Ceiling</option>
+          </select>
+          <input id="rulePrice" type="number" step="0.1" placeholder="Price" style="flex:0 0 80px">
+          <button class="sm primary" id="addRuleBtn" style="flex:0 0 58px;padding:9px 6px">Add</button>
+        </div>
+      </div>
+    </div>
+  </section>
 
-  <div class="card">
-    <h2>Next Calendar Event <button class="sm" id="syncCal">Sync</button></h2>
-    <div id="calBox" class="muted">No upcoming events</div>
-  </div>
-
-  <div class="card">
-    <h2>Apple Health &amp; Steps <span id="healthBadge" class="muted"></span></h2>
-    <div id="healthBox" class="muted">Waiting for iOS Shortcut sync</div>
-    <div class="bar" style="margin-top:8px"><div id="stepBar"></div></div>
-  </div>
-
-  <div class="card">
-    <h2>Mood</h2>
-    <div class="grid3" id="moods"></div>
-  </div>
-
-  <div class="card">
-    <details>
-      <summary style="cursor:pointer"><h2 style="margin:0">Settings <span>&#9662;</span></h2></summary>
-      <label>Auto-rotate pages when idle</label>
+  <!-- TAB 3: SETTINGS -->
+  <section class="view" id="view-settings">
+    <div class="card">
+      <div class="card-hd">OLED &amp; Routine</div>
+      <label>Auto-rotate OLED screens when idle</label>
       <select id="s_rot">
         <option value="0">Off (Stay on Eyes)</option>
         <option value="30">Every 30 seconds</option>
         <option value="60">Every 60 seconds</option>
         <option value="120">Every 2 minutes</option>
       </select>
-      <label>Night mode (sleepy eyes)</label>
-      <div class="row" style="margin:0">
+      <label>Night quiet hours (dim sleepy eyes)</label>
+      <div class="row">
         <select id="s_night"><option value="1">On</option><option value="0">Off</option></select>
         <select id="s_ns"></select>
         <select id="s_ne"></select>
       </div>
-      <label>Calendar lead window (minutes before event)</label>
+      <label>Compare stock performance since date</label>
+      <input id="s_base" type="date">
+      <label>Calendar reminder lead time (minutes)</label>
       <input id="s_lead" type="number" min="1" max="60">
-      <label>Daily step target &amp; evening mood hour</label>
-      <div class="row" style="margin:0">
-        <input id="s_steps" type="number" min="1000" max="50000" placeholder="Step target">
+      <label>Daily step target &amp; evening mood check</label>
+      <div class="row">
+        <input id="s_steps" type="number" min="1000" max="50000">
         <select id="s_ev"></select>
       </div>
-      <label>Stock baseline compare date (e.g. 2026-12-29)</label>
-      <input id="s_base" type="date">
-      <div class="row">
-        <button class="primary" id="saveSet">Save settings</button>
-        <button id="resetKey" style="flex:0 0 110px">Change Key</button>
+      <div class="row mt8">
+        <button class="primary" id="saveSet">Save Preferences</button>
+        <button id="resetKey" style="flex:0 0 112px">Change Key</button>
       </div>
-    </details>
-  </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">Extra Widgets on Home</div>
+      <div class="row">
+        <button id="toggleRadarCard">Show Radar</button>
+        <button id="toggleCalCard">Show Calendar</button>
+      </div>
+      <div class="muted mt8">Empty integrations (Health, Follow-Ups, Radar) stay hidden from Home automatically until data arrives.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">Send Manual Flash Alert</div>
+      <div class="row">
+        <input id="alertTitle" placeholder="Alert title (max 21)" maxlength="21">
+        <input id="alertSub" placeholder="Subtitle (max 21)" maxlength="21">
+        <button id="sendAlert" style="flex:0 0 70px">Flash</button>
+      </div>
+    </div>
+  </section>
+
+  <nav class="tabbar">
+    <div class="tabbar-inner">
+      <button class="on" data-view="home">Home</button>
+      <button data-view="stocks">Stocks</button>
+      <button data-view="settings">Settings</button>
+    </div>
+  </nav>
 
   <script>
     const $ = id => document.getElementById(id);
-    const MOODS = [['happy','Happy'],['love','Love'],['surprised','Wow'],['tired','Tired'],['angry','Focused'],['sleepy','Sleepy']];
-    const SCREENS = [['auto','Eyes'],['clock','Clock'],['plan','Plan'],['focus','Focus'],['mail','Mail'],['weather','Weather'],['stocks','Stocks'],['radar','Radar']];
-    let fmin = 25, S = null, syncedAt = 0, loaded = false, inflight = false;
+    const MOODS = [['happy','Happy'],['love','Love'],['surprised','Wow'],['tired','Tired'],['angry','Focus'],['sleepy','Sleepy']];
+    const SCREENS = [['auto','Eyes'],['clock','Clock'],['weather','Weather'],['stocks','Stocks'],['focus','Focus'],['mail','Mail'],['plan','Plan'],['radar','Radar']];
+    const CORE_SET = new Set(['HDFCBANK','ICICIBAN','POWERGRI','INFY','ITC','RELIANCE','TCS','SUNPHARM','BEL','JSWSTEEL','NTPCGREE']);
+    let fmin = 25, S = null, syncedAt = 0, loaded = false, inflight = false, stkTab = 'core';
+    let showRadarForce = false, showCalForce = false;
 
     const getKey = () => localStorage.getItem('nova_api_key') || '';
     const hdrs = () => ({ 'Content-Type': 'application/json', 'X-Nova-Key': getKey() });
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const mmss = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 
     async function api(path, opts = {}) {
       const res = await fetch(path, { ...opts, headers: { ...hdrs(), ...(opts.headers || {}) } });
       if (res.status === 401 || res.status === 503) {
         $('authCard').style.display = '';
         $('dot').classList.remove('on');
-        $('status').textContent = 'Enter X-Nova-Key to unlock';
+        $('hdrSub').textContent = 'Locked';
         throw new Error('auth');
       }
       $('authCard').style.display = 'none';
@@ -230,35 +365,50 @@
       return data;
     }
 
-    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    const mmss = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    // Bottom navigation tabs
+    for (const tb of document.querySelectorAll('.tabbar button')) {
+      tb.onclick = () => {
+        for (const x of document.querySelectorAll('.tabbar button')) x.classList.toggle('on', x === tb);
+        for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === 'view-' + tb.dataset.view);
+      };
+    }
 
+    // Stock sub-tabs
+    for (const sb of $('stockFilterBar').children) {
+      sb.onclick = () => {
+        stkTab = sb.dataset.tab;
+        for (const x of $('stockFilterBar').children) x.classList.toggle('on', x === sb);
+        if (S) renderStocks(S);
+      };
+    }
+
+    // Focus presets
+    const paintMins = () => { for (const b of $('mins').children) b.classList.toggle('on', +b.dataset.m === fmin); };
     for (const m of [15, 25, 45, 60]) {
       const b = document.createElement('button');
-      b.textContent = m + ' min';
+      b.textContent = m + 'm';
       b.dataset.m = m;
       b.onclick = () => { fmin = m; paintMins(); tick(); };
       $('mins').appendChild(b);
     }
-    const paintMins = () => { for (const b of $('mins').children) b.classList.toggle('on', +b.dataset.m === fmin); };
     paintMins();
 
-    for (const [k, label] of MOODS) {
-      const b = document.createElement('button');
-      b.textContent = label;
-      b.dataset.k = k;
-      b.onclick = () => {
-        for (const x of $('moods').children) x.classList.toggle('on', x.dataset.k === k);
-        api('/api/mood', { method: 'POST', body: JSON.stringify({ mood: k, seconds: 30 }) }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
-      };
-      $('moods').appendChild(b);
-    }
-
+    // Screen buttons
     function setActiveScreenBtn(ov) {
       for (const x of $('screenBar').children) x.classList.toggle('on', x.dataset.s === ov);
-      $('screenTtl').textContent = ov === 'auto' ? 'Auto' : '5m left';
+      $('screenTtl').textContent = ov === 'auto' ? 'Auto' : 'Pinned 5m';
     }
-
+    for (const [k, label] of SCREENS) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.dataset.s = k;
+      b.onclick = () => {
+        setActiveScreenBtn(k);
+        api('/api/screen', { method: 'POST', body: JSON.stringify({ screen: k, seconds: 300 }) })
+          .then(r => { if (r.display) paintDisplay(r.display); refresh(); });
+      };
+      $('screenBar').appendChild(b);
+    }
     $('nextPageBtn').onclick = () => {
       $('nextPageBtn').disabled = true;
       api('/api/screen/next', { method: 'POST' })
@@ -266,29 +416,23 @@
         .finally(() => { $('nextPageBtn').disabled = false; });
     };
 
-    for (const [k, label] of SCREENS) {
+    // Mood buttons
+    for (const [k, label] of MOODS) {
       const b = document.createElement('button');
       b.textContent = label;
-      b.dataset.s = k;
+      b.dataset.k = k;
       b.onclick = () => {
-        setActiveScreenBtn(k);
-        api('/api/screen', { method: 'POST', body: JSON.stringify({ screen: k, seconds: 300 }) }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
+        for (const x of $('moods').children) x.classList.toggle('on', x.dataset.k === k);
+        api('/api/mood', { method: 'POST', body: JSON.stringify({ mood: k, seconds: 30 }) })
+          .then(r => { if (r.display) paintDisplay(r.display); refresh(); });
       };
-      $('screenBar').appendChild(b);
+      $('moods').appendChild(b);
     }
 
-    for (let h = 0; h < 24; h++) {
-      for (const id of ['s_ns', 's_ne']) $(id).add(new Option(String(h).padStart(2, '0') + ':00', h));
-    }
-    for (let h = 12; h < 24; h++) {
-      $('s_ev').add(new Option(String(h).padStart(2, '0') + ':00', h));
-    }
+    for (let h = 0; h < 24; h++) for (const id of ['s_ns', 's_ne']) $(id).add(new Option(String(h).padStart(2, '0') + ':00', h));
+    for (let h = 12; h < 24; h++) $('s_ev').add(new Option(String(h).padStart(2, '0') + ':00', h));
 
-    $('saveKeyBtn').onclick = () => {
-      localStorage.setItem('nova_api_key', $('apiKeyInput').value.trim());
-      $('apiKeyInput').value = '';
-      refresh();
-    };
+    $('saveKeyBtn').onclick = () => { localStorage.setItem('nova_api_key', $('apiKeyInput').value.trim()); $('apiKeyInput').value = ''; refresh(); };
     $('resetKey').onclick = () => { localStorage.removeItem('nova_api_key'); $('authCard').style.display = ''; };
 
     $('capBtn').onclick = () => {
@@ -298,8 +442,8 @@
       api('/api/capture', { method: 'POST', body: JSON.stringify({ text }) })
         .then(r => {
           $('capInput').value = '';
-          $('capResult').textContent = `-> ${r.tool}`;
-          setTimeout(() => $('capResult').textContent = '', 3000);
+          $('capResult').textContent = 'Saved as ' + r.tool.replace('create_', '').replace('start_', '');
+          setTimeout(() => $('capResult').textContent = '', 2500);
           if (r.display) paintDisplay(r.display);
           refresh();
         })
@@ -322,10 +466,8 @@
     $('sendAlert').onclick = () => {
       const title = $('alertTitle').value.trim();
       if (!title) return;
-      api('/api/alerts', {
-        method: 'POST',
-        body: JSON.stringify({ title, subtitle: $('alertSub').value.trim(), priority: 90, ttl_seconds: 18, icon: 'bell', mood: 'surprised' })
-      }).then(r => { $('alertTitle').value = ''; $('alertSub').value = ''; if (r.display) paintDisplay(r.display); refresh(); });
+      api('/api/alerts', { method: 'POST', body: JSON.stringify({ title, subtitle: $('alertSub').value.trim(), priority: 90, ttl_seconds: 18, icon: 'bell', mood: 'surprised' }) })
+        .then(r => { $('alertTitle').value = ''; $('alertSub').value = ''; if (r.display) paintDisplay(r.display); refresh(); });
     };
 
     $('syncCal').onclick = () => api('/api/calendar/sync', { method: 'POST' }).then(refresh);
@@ -334,16 +476,21 @@
     $('runSignals').onclick = () => api('/api/signals/run', { method: 'POST' }).then(refresh);
     $('clearSignals').onclick = () => api('/api/signals/clear', { method: 'POST' }).then(refresh);
     $('refreshRadar').onclick = () => api('/api/radar/refresh', { method: 'POST' }).then(refresh);
+    $('toggleRadarCard').onclick = () => { showRadarForce = !showRadarForce; if (S) render(S); };
+    $('toggleCalCard').onclick = () => { showCalForce = !showCalForce; if (S) render(S); };
+
     $('addRuleBtn').onclick = () => {
       const sym = $('ruleSym').value.trim();
       const price = parseFloat($('rulePrice').value);
       if (!sym || !(price > 0)) return;
-      api('/api/stocks/rules', {
-        method: 'POST',
-        body: JSON.stringify({ symbol: sym, rule: $('ruleType').value, entry: price })
-      }).then(r => { $('ruleSym').value = ''; $('rulePrice').value = ''; if (r.display) paintDisplay(r.display); refresh(); });
+      api('/api/stocks/rules', { method: 'POST', body: JSON.stringify({ symbol: sym, rule: $('ruleType').value, entry: price }) })
+        .then(r => { $('ruleSym').value = ''; $('rulePrice').value = ''; if (r.display) paintDisplay(r.display); refresh(); });
     };
     window.delStockRule = id => api(`/api/stocks/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(refresh);
+    window.copyText = (txt, btn) => navigator.clipboard.writeText(txt).then(() => { const p = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = p, 1200); });
+    window.dismissFollowup = tid => api(`/api/followups/${encodeURIComponent(tid)}/dismiss`, { method: 'POST' }).then(refresh);
+    window.dismissDraft = mid => api(`/api/drafts/${encodeURIComponent(mid)}/dismiss`, { method: 'POST' }).then(refresh);
+    window.toggleCapture = id => api(`/api/capture/${id}/toggle`, { method: 'POST' }).then(refresh);
 
     $('saveSet').onclick = () => api('/api/settings', {
       method: 'POST',
@@ -357,59 +504,39 @@
         evening_start_hour: +$('s_ev').value || 18,
         stock_baseline_date: $('s_base').value || '2026-12-29'
       })
-    }).then(() => { $('saveSet').textContent = 'Saved'; setTimeout(() => $('saveSet').textContent = 'Save settings', 1500); refresh(); });
-
-    window.copyText = (txt, btn) => {
-      navigator.clipboard.writeText(txt).then(() => {
-        const prev = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = prev, 1200);
-      });
-    };
-    window.dismissFollowup = tid => api(`/api/followups/${encodeURIComponent(tid)}/dismiss`, { method: 'POST' }).then(refresh);
-    window.dismissDraft = mid => api(`/api/drafts/${encodeURIComponent(mid)}/dismiss`, { method: 'POST' }).then(refresh);
-    window.toggleCapture = id => api(`/api/capture/${id}/toggle`, { method: 'POST' }).then(refresh);
+    }).then(() => { $('saveSet').textContent = 'Saved'; setTimeout(() => $('saveSet').textContent = 'Save Preferences', 1500); refresh(); });
 
     function paintDisplay(d) {
-      $('modeBadge').textContent = `${d.mode.toUpperCase()} · P${d.priority}`;
-      $('oledTitle').textContent = d.title || `${d.mode.toUpperCase()} · ${d.mood.toUpperCase()}`;
-      $('oledSub').textContent = d.subtitle || `mood=${d.mood} · icon=${d.icon}`;
+      const modeNames = { eyes:'Nova Eyes', clock:'Desk Clock', weather:'Local Weather', stocks:'Stock Watchlist', focus:'Focus Timer', mail:'Inbox Summary', plan:'Next Event', radar:'Flight Radar', msg:'Note on Desk', alert:'Live Alert' };
+      $('oledKicker').textContent = modeNames[d.mode] || d.mode;
+      $('oledTitle').textContent = d.title || (d.mood ? d.mood.charAt(0).toUpperCase() + d.mood.slice(1) + ' Eyes' : 'Ready');
+      $('oledSub').textContent = d.subtitle || (d.mode === 'eyes' ? 'Showing animated eyes on OLED' : '');
     }
 
-    function render(s) {
-      S = s; syncedAt = Date.now();
-      $('dot').classList.add('on');
-      $('clock').textContent = s.local_time;
-      $('status').textContent = `${s.stats.focus_minutes}m focused today · ${s.stats.sessions_completed} sessions · ${s.stats.streak_days}d streak`;
+    function renderStocks(s) {
+      const bDate = (s.settings && s.settings.stock_baseline_date) || '2026-12-29';
+      const bShort = bDate.slice(5);
+      $('baseLabel').textContent = 'since ' + bDate;
+      const fmtSign = n => (n >= 0 ? '+' : '') + Number(n).toFixed(2);
 
-      paintDisplay(s.display);
-
-      const ov = s.screen_override || 'auto';
-      for (const b of $('screenBar').children) b.classList.toggle('on', b.dataset.s === ov);
-      $('screenTtl').textContent = ov === 'auto' ? 'Auto' : (ov === 'msg' ? 'Note active' : `${Math.max(1, Math.ceil((s.screen_override_ttl || 0) / 60))}m left`);
-
-      const f = s.focus;
-      $('fphase').textContent = !f ? 'ready' : f.paused ? 'paused' : f.phase;
-      $('fstart').disabled = !!f;
-      $('fpause').disabled = !f;
-      $('fstop').disabled = !f;
-      $('fpause').textContent = f && f.paused ? 'Resume' : 'Pause';
-      if (f && f.task && document.activeElement !== $('task')) $('task').value = f.task;
-      $('fstats').textContent = `Today: ${s.stats.focus_minutes} min · ${s.stats.sessions_completed} sessions · Streak: ${s.stats.streak_days} days`;
-
-      for (const b of $('moods').children) b.classList.toggle('on', b.dataset.k === s.display.mood);
-
-      if (s.weather) {
-        const t = s.weather.temp_c != null ? `${s.weather.temp_c}°C ${s.weather.condition || ''} · ` : '';
-        $('weatherLine').textContent = `${t}Rain (2h): ${s.weather.rain_prob_2h}% · Clouds: ${s.weather.cloud_cover}% · Vis: ${s.weather.visibility_km} km`;
+      const ents = s.entry_triggers || [];
+      const hits = ents.filter(e => e.status === 'TRIGGERED' || e.status === 'TARGET_2R');
+      const zones = ents.filter(e => e.status === 'IN_ZONE');
+      let sumHtml = '';
+      if (hits.length) {
+        sumHtml += hits.map(e => `<div class="item"><div class="item-top"><span><span class="pill acc">ENTRY TRIGGERED</span> <b>${esc(e.short)}</b></span><b>&#8377;${e.price}</b></div><div class="muted mt8">Crossed &#8377;${e.entry}${e.stop ? ` &middot; SL &#8377;${e.stop} &middot; 2R &#8377;${e.t2}` : ''}</div></div>`).join('');
       }
+      if (zones.length) {
+        sumHtml += `<div class="item"><span class="pill acc">WITHIN LT CEILING</span> <span style="margin-left:6px">${zones.map(z => `<b>${esc(z.short)}</b> (&#8377;${z.price} &le; ${z.entry})`).join(' &middot; ')}</span></div>`;
+      }
+      $('entrySummaryBox').innerHTML = sumHtml || '<div class="muted">No new entry triggers right now.</div>';
 
       const qs = s.stock_quotes || [];
-      if (qs.length) {
-        const bDate = (s.settings && s.settings.stock_baseline_date) || '2026-12-29';
-        const bShort = bDate.slice(5);
-        const fmtSign = n => (n >= 0 ? '+' : '') + Number(n).toFixed(2);
+      const filteredQs = stkTab === 'core' ? qs.filter(q => CORE_SET.has(q.short)) : (stkTab === 'jan' ? qs.filter(q => !CORE_SET.has(q.short) || q.short === 'JSWSTEEL' || q.short === 'NTPCGREE') : qs);
+      if (stkTab !== 'all' && filteredQs.length) {
         $('quotesBox').innerHTML = `<div class="stk-wrap"><table class="stk-tbl">
-          <thead><tr><th>Stock</th><th>${esc(bShort)}</th><th>Today</th><th>vs Prev</th><th>vs ${esc(bShort)}</th></tr></thead>
-          <tbody>${qs.map(q => {
+          <thead><tr><th>Stock</th><th>${esc(bShort)}</th><th>Today</th><th>Day</th><th>vs ${esc(bShort)}</th></tr></thead>
+          <tbody>${filteredQs.map(q => {
             const pCls = q.pct >= 0 ? 'up' : 'dn';
             const bCls = (q.base_pct ?? 0) >= 0 ? 'up' : 'dn';
             return `<tr>
@@ -425,131 +552,110 @@
         $('quotesBox').innerHTML = '';
       }
 
-      const ents = s.entry_triggers || [];
-      if (ents.length) {
-        const order = { STOP_HIT: 0, TRIGGERED: 1, TARGET_2R: 2, TOUCHED: 3, IN_ZONE: 4, WAIT: 5 };
+      if (stkTab === 'all' && ents.length) {
+        const order = { TRIGGERED: 0, TARGET_2R: 1, TOUCHED: 2, IN_ZONE: 3, WAIT: 4, STOP_HIT: 5 };
         const sorted = [...ents].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || Math.abs(a.diff_pct) - Math.abs(b.diff_pct));
-        $('entriesBox').innerHTML = `<div class="muted" style="font-size:12px;margin-bottom:6px"><b>Plan Entry Triggers</b> (tap Check to update)</div>` + sorted.map(e => {
-          const stCls = e.status === 'TRIGGERED' || e.status === 'TARGET_2R' ? 'acc' : (e.status === 'STOP_HIT' ? 'urgent' : (e.status === 'IN_ZONE' ? 'acc' : (e.status === 'TOUCHED' ? 'warn' : '')));
-          const op = e.rule === 'above' ? '>=' : '<=';
-          const lbl = e.status === 'TRIGGERED' ? 'ENTRY HIT' : (e.status === 'IN_ZONE' ? 'IN ZONE' : e.status);
-          const extra = e.stop ? ` · SL ${e.stop} · 2R ${e.t2}` : '';
-          return `<div class="item" style="padding:6px 0">
+        $('entriesBox').innerHTML = sorted.map(e => {
+          const cls = (e.status === 'TRIGGERED' || e.status === 'TARGET_2R' || e.status === 'IN_ZONE') ? 'acc' : (e.status === 'TOUCHED' ? 'warn' : '');
+          const lbl = e.status === 'TRIGGERED' ? 'ENTRY HIT' : (e.status === 'IN_ZONE' ? 'IN ZONE' : (e.status === 'STOP_HIT' ? 'BELOW RANGE' : e.status));
+          const op = e.rule === 'above' ? '&ge;' : '&le;';
+          return `<div class="item">
             <div class="item-top">
-              <span><span class="badge ${stCls}">${lbl}</span> <b>${esc(e.short)}</b> <span class="muted">${op} ${e.entry}</span></span>
-              <span><b>${e.price}</b> <span class="muted">(${e.diff_pct >= 0 ? '+' : ''}${e.diff_pct}%)</span> <button class="sm" onclick='delStockRule(${JSON.stringify(e.id)})'>&times;</button></span>
+              <span><span class="pill ${cls}">${lbl}</span> <b>${esc(e.short)}</b> <span class="muted">${op} &#8377;${e.entry}</span></span>
+              <span><b>&#8377;${e.price}</b> <span class="muted">(${e.diff_pct >= 0 ? '+' : ''}${e.diff_pct}%)</span> <button class="sm" onclick='delStockRule(${JSON.stringify(e.id)})'>&times;</button></span>
             </div>
-            ${extra ? `<div class="muted" style="font-size:12px">${esc(e.plan.toUpperCase())}${extra}</div>` : ''}
           </div>`;
         }).join('');
       } else {
         $('entriesBox').innerHTML = '';
       }
 
-      const sigs = s.signals || [];
-      if (sigs.length) {
-        $('signalBox').innerHTML = sigs.map(x => `
-          <div class="item">
-            <div class="item-top"><span class="badge warn">${esc(x.category)}</span></div>
-            <div style="margin-top:4px"><b>${esc(x.title)}</b></div>
-            <div class="muted">${esc(x.detail)}</div>
-          </div>`).join('');
-      } else {
-        $('signalBox').textContent = 'No recent signals';
-      }
+      const sigs = (s.signals || []).filter(x => x.category === 'entry' || x.category === 'stock');
+      $('signalBox').innerHTML = sigs.length ? sigs.slice(0, 6).map(x => `
+        <div class="item"><div class="item-top"><b>${esc(x.title)}</b><span class="pill">${esc(x.category)}</span></div><div class="muted">${esc(x.detail)}</div></div>`).join('') : '';
+    }
 
-      $('draftsBadge').innerHTML = s.ready_drafts_count ? `<span class="badge acc">${s.ready_drafts_count} DRAFTS READY</span>` : '';
-      const mail = s.mail_items || [];
-      if (mail.length) {
-        $('mailBox').innerHTML = mail.map(m => `
-          <div class="item">
-            <div class="item-top">
-              <span class="badge ${m.is_high_priority ? 'urgent' : ''}">${esc(m.account_label)} · P${m.urgency_score}</span>
-              ${m.draft_status === 'ready' ? '<span class="badge acc">DRAFT READY</span>' : ''}
-            </div>
-            <div style="margin-top:4px"><b>${esc(m.subject)}</b></div>
-            <div class="muted">${esc(m.sender)}</div>
-            <div style="margin-top:4px;font-size:14px">${esc(m.summary)}</div>
-            ${m.draft_status === 'ready' && m.draft_body ? `
-              <div class="draft-box">${esc(m.draft_body)}</div>
-              <div class="row" style="margin-top:8px">
-                <button class="sm" onclick='copyText(${JSON.stringify(m.draft_body)}, this)'>Copy Draft</button>
-                <button class="sm" onclick='dismissDraft(${JSON.stringify(m.message_id)})'>Dismiss</button>
-              </div>` : ''}
-          </div>`).join('');
-      } else {
-        $('mailBox').textContent = 'No triaged emails yet';
-      }
+    function render(s) {
+      S = s; syncedAt = Date.now();
+      $('dot').classList.add('on');
+      $('clock').textContent = s.local_time;
+      const wTxt = s.weather && s.weather.temp_c != null ? `${s.weather.temp_c}°C ${s.weather.condition || ''}` : `${s.stats.focus_minutes}m focused today`;
+      $('hdrSub').textContent = wTxt;
+      $('focusMeta').textContent = `${s.stats.focus_minutes}m · ${s.stats.streak_days}d streak`;
 
-      const fu = s.follow_ups || [];
-      if (fu.length) {
-        $('followupBox').innerHTML = fu.map(x => {
-          const hrs = Math.max(48, Math.floor((Date.now()/1000 - x.sent_at) / 3600));
-          return `<div class="item">
-            <div class="item-top"><span class="badge warn">FOLLOW UP · ${hrs}h</span><span class="muted">${esc(x.account_label)}</span></div>
-            <div style="margin-top:4px"><b>${esc(x.subject)}</b></div>
-            <div class="muted">${esc(x.recipient)}${x.reason ? ' · ' + esc(x.reason) : ''}</div>
-            ${x.suggested_nudge ? `<div class="draft-box">${esc(x.suggested_nudge)}</div>` : ''}
-            <div class="row" style="margin-top:8px">
-              ${x.suggested_nudge ? `<button class="sm" onclick='copyText(${JSON.stringify(x.suggested_nudge)}, this)'>Copy Nudge</button>` : ''}
-              <button class="sm" onclick='dismissFollowup(${JSON.stringify(x.thread_id)})'>Dismiss</button>
-            </div>
-          </div>`;
-        }).join('');
-      } else {
-        $('followupBox').textContent = s.capabilities && !s.capabilities.gmail_oauth
-          ? 'Add GOOGLE_CLIENT_ID / GOOGLE_REFRESH_TOKEN on Render for >48h sent-mail scan'
-          : 'No unanswered follow-ups';
-      }
+      paintDisplay(s.display);
+      setActiveScreenBtn(s.screen_override || 'auto');
 
-      const planes = (s.radar && s.radar.planes) || [];
-      if (planes.length) {
-        $('radarBox').innerHTML = planes.map(p => `
-          <div class="item">
-            <div class="item-top"><b>${esc(p.call)}</b><span class="muted">${p.alt_ft} ft · ${p.km} km</span></div>
-          </div>`).join('');
-      } else {
-        $('radarBox').textContent = s.radar ? 'No planes nearby right now' : 'Tap Scan or switch OLED to Radar';
-      }
+      const f = s.focus;
+      $('fphase').textContent = !f ? 'ready' : f.paused ? 'paused' : f.phase;
+      $('fstart').disabled = !!f;
+      $('fpause').disabled = !f;
+      $('fstop').disabled = !f;
+      $('fpause').textContent = f && f.paused ? 'Resume' : 'Pause';
+      if (f && f.task && document.activeElement !== $('task')) $('task').value = f.task;
+
+      for (const b of $('moods').children) b.classList.toggle('on', b.dataset.k === s.display.mood);
 
       const cap = s.captured_items || [];
-      if (cap.length) {
-        $('capturedBox').innerHTML = cap.map(c => `
-          <div class="item">
-            <div class="item-top">
-              <span class="badge">${esc(c.kind)}</span>
-              <div>${(c.tags || []).map(t => `<span class="badge acc">#${esc(t)}</span>`).join(' ')}</div>
-              <button class="sm" onclick="toggleCapture(${c.id})">${c.status === 'done' ? 'Reopen' : 'Done'}</button>
-            </div>
-            <div style="margin-top:4px" class="${c.status === 'done' ? 'done' : ''}">${esc(c.title)}</div>
-          </div>`).join('');
-      } else {
-        $('capturedBox').textContent = 'Nothing captured yet';
-      }
+      $('capturedBox').innerHTML = cap.length ? cap.slice(0, 8).map(c => `
+        <div class="item">
+          <div class="item-top">
+            <span class="${c.status === 'done' ? 'done' : ''}">${esc(c.title)}</span>
+            <button class="sm" onclick="toggleCapture(${c.id})">${c.status === 'done' ? 'Undo' : 'Done'}</button>
+          </div>
+        </div>`).join('') : '';
 
+      $('calCard').style.display = (s.next_event || showCalForce) ? '' : 'none';
       if (s.next_event) {
-        const dt = new Date(s.next_event.start_ts * 1000);
-        const hm = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        $('calBox').innerHTML = `<div class="item"><div class="item-top"><b>${esc(s.next_event.title)}</b><span class="muted">${hm}</span></div></div>`;
+        const hm = new Date(s.next_event.start_ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        $('calBox').innerHTML = `<div class="item-top"><b>${esc(s.next_event.title)}</b><span class="muted">${hm}</span></div>`;
       } else {
-        $('calBox').textContent = 'No upcoming events';
+        $('calBox').innerHTML = '<div class="muted">No upcoming events</div>';
       }
 
-      const steps = s.stats.steps;
-      const sleepMin = s.stats.sleep_minutes;
-      const stepTarget = s.settings.daily_step_target || 8000;
+      $('draftsBadge').innerHTML = s.ready_drafts_count ? `<span class="pill acc">${s.ready_drafts_count} drafts</span>` : '';
+      const mail = s.mail_items || [];
+      $('mailBox').innerHTML = mail.length ? mail.map(m => `
+        <div class="item">
+          <div class="item-top">
+            <b>${esc(m.subject)}</b>
+            <span class="pill ${m.is_high_priority ? 'err' : ''}">${esc(m.account_label)}</span>
+          </div>
+          <div class="muted">${esc(m.sender)}</div>
+          <div style="margin-top:3px;font-size:13px">${esc(m.summary)}</div>
+          ${m.draft_status === 'ready' && m.draft_body ? `
+            <div class="draft-box">${esc(m.draft_body)}</div>
+            <div class="row mt8">
+              <button class="sm" onclick='copyText(${JSON.stringify(m.draft_body)}, this)'>Copy Draft</button>
+              <button class="sm" onclick='dismissDraft(${JSON.stringify(m.message_id)})'>Dismiss</button>
+            </div>` : ''}
+        </div>`).join('') : '<div class="muted">Inbox looks quiet</div>';
+
+      const fu = s.follow_ups || [];
+      $('followupCard').style.display = fu.length ? '' : 'none';
+      $('followupBox').innerHTML = fu.map(x => `
+        <div class="item">
+          <div class="item-top"><b>${esc(x.subject)}</b><button class="sm" onclick='dismissFollowup(${JSON.stringify(x.thread_id)})'>Dismiss</button></div>
+          <div class="muted">${esc(x.recipient)}</div>
+        </div>`).join('');
+
+      const planes = (s.radar && s.radar.planes) || [];
+      $('radarCard').style.display = (planes.length || showRadarForce) ? '' : 'none';
+      $('radarBox').innerHTML = planes.length ? planes.map(p => `
+        <div class="item"><div class="item-top"><b>${esc(p.call)}</b><span class="muted">${p.alt_ft} ft &middot; ${p.km} km</span></div></div>`).join('') : '<div class="muted">No planes nearby</div>';
+
+      const steps = s.stats.steps, sleepMin = s.stats.sleep_minutes, stepTarget = s.settings.daily_step_target || 8000;
+      $('healthCard').style.display = (steps != null || sleepMin != null) ? '' : 'none';
       if (steps != null || sleepMin != null) {
         const parts = [];
         if (steps != null) parts.push(`${steps.toLocaleString()} / ${stepTarget.toLocaleString()} steps`);
         if (sleepMin != null) parts.push(`${(sleepMin / 60).toFixed(1)}h sleep`);
         $('healthBox').textContent = parts.join(' · ');
-        $('healthBadge').textContent = steps != null ? (steps >= stepTarget ? 'ON TRACK' : 'BEHIND') : '';
+        $('healthBadge').textContent = steps != null ? (steps >= stepTarget ? 'On track' : 'Keep moving') : '';
         $('stepBar').style.width = steps != null ? Math.min(100, Math.round((steps / stepTarget) * 100)) + '%' : '0%';
-      } else {
-        $('healthBox').textContent = 'Waiting for iOS Shortcut sync';
-        $('healthBadge').textContent = '';
-        $('stepBar').style.width = '0%';
       }
+
+      renderStocks(s);
 
       if (!loaded) {
         $('s_rot').value = String(s.settings.rotate_sec || 0);
@@ -575,7 +681,7 @@
 
     function refresh() {
       if (inflight) return;
-      if (!getKey()) { $('authCard').style.display = ''; $('status').textContent = 'Enter X-Nova-Key to unlock'; return; }
+      if (!getKey()) { $('authCard').style.display = ''; $('hdrSub').textContent = 'Locked'; return; }
       inflight = true;
       api('/api/state').then(render).catch(() => {}).finally(() => { inflight = false; });
     }

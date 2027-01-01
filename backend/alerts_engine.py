@@ -273,7 +273,7 @@ async def run_stock_alerts(
                             )
                             if emitted:
                                 alerts_emitted += 1
-                        elif st_code == "STOP_HIT" and stop is not None:
+                        elif st_code == "STOP_HIT" and stop is not None and bool(rule.get("holding", False)):
                             emitted = _emit_signal(
                                 db=db,
                                 dedupe_key=f"entry:stop:{sym}:{int(round(stop))}:{date_str}",
