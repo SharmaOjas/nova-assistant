@@ -95,12 +95,90 @@ async def _create_gmail_draft(
     return res.json().get("id")
 
 
+async def _sync_gmail_via_apps_script(db: Database, settings: Settings, now_ts: int) -> dict[str, Any]:
+    """Read Gmail AI digests from deployed nova_gmail.gs Apps Script URLs when OAuth2 is not set."""
+    urls = [u.strip() for u in settings.google_calendar_script_url.split(",") if u.strip()]
+    if not urls:
+        db.record_job_run("gmail_sync", "skipped", "No Gmail OAuth or Apps Script configured", now_ts + 180, now_ts)
+        return {"status": "skipped", "processed": 0, "drafts_created": 0}
+
+    labels = ["MAIN", "SECOND"]
+    processed = 0
+    try:
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+            for idx, url in enumerate(urls):
+                label = labels[idx] if idx < len(labels) else f"ACCT{idx + 1}"
+                res = await client.get(url)
+                res.raise_for_status()
+                data = res.json()
+                unread = int(data.get("unread") or 0)
+                ai = data.get("ai") or {}
+                ai_items = ai.get("items") or []
+                ai_t = int(ai.get("t") or data.get("t") or now_ts)
+
+                if ai_items:
+                    for k, it in enumerate(ai_items[:3]):
+                        who = str(it.get("who") or "Sender")
+                        gist = str(it.get("gist") or "")
+                        msg_id = f"gs:{label}:{ai_t}:{k}"
+                        db.upsert_mail_item(
+                            message_id=msg_id,
+                            thread_id=msg_id,
+                            account_label=label,
+                            sender=who,
+                            subject=gist[:90] or f"{unread} unread today",
+                            urgency_score=8 if k == 0 else 7,
+                            is_high_priority=(k == 0),
+                            summary=str(ai.get("sum") or gist),
+                            received_at=ai_t,
+                            now_ts=now_ts,
+                        )
+                        processed += 1
+                    alert = ai.get("alert")
+                    if isinstance(alert, dict) and alert.get("who"):
+                        dedupe = f"gs_alert:{label}:{ai_t}"
+                        if db.mark_event_processed(dedupe, "gmail_script", dedupe, ttl_seconds=86400, now_ts=now_ts):
+                            db.enqueue_alert(
+                                dedupe_key=dedupe,
+                                kind="mail",
+                                priority=88,
+                                mode="alert",
+                                mood="surprised",
+                                icon="mail_urgent",
+                                title=clean_oled_text(f"{label}: {alert['who']}".upper()),
+                                subtitle=clean_oled_text(str(alert.get("gist") or "NEW IMPORTANT MAIL").upper()),
+                                ttl_seconds=18,
+                                now_ts=now_ts,
+                            )
+                elif unread > 0:
+                    msg_t = int(data.get("t") or now_ts)
+                    msg_id = f"gs:{label}:{msg_t}"
+                    db.upsert_mail_item(
+                        message_id=msg_id,
+                        thread_id=msg_id,
+                        account_label=label,
+                        sender=str(data.get("from") or label),
+                        subject=str(data.get("subj") or f"{unread} unread today"),
+                        urgency_score=5,
+                        is_high_priority=False,
+                        summary=str(ai.get("sum") or f"{unread} unread emails today"),
+                        received_at=msg_t,
+                        now_ts=now_ts,
+                    )
+                    processed += 1
+
+        db.record_job_run("gmail_sync", "ok", None, now_ts + settings.gmail_sync_interval_minutes * 60, now_ts)
+        return {"status": "ok", "source": "apps_script", "processed": processed, "drafts_created": 0}
+    except Exception as exc:
+        db.record_job_run("gmail_sync", "error", str(exc), now_ts + settings.gmail_sync_interval_minutes * 60, now_ts)
+        return {"status": "error", "error": str(exc)}
+
+
 async def sync_gmail_triage(db: Database, settings: Settings) -> dict[str, Any]:
     now_ts = int(time.time())
     accounts = _configured_accounts(settings)
     if not accounts:
-        db.record_job_run("gmail_sync", "skipped", "No Gmail OAuth accounts configured", now_ts + 180, now_ts)
-        return {"status": "skipped", "processed": 0, "drafts_created": 0}
+        return await _sync_gmail_via_apps_script(db, settings, now_ts)
 
     processed = 0
     drafts_created = 0

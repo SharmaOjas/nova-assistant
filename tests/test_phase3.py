@@ -208,3 +208,50 @@ def test_manual_screen_override_modes_and_auto_clear(tmp_path):
         r_changed = client.get("/api/display?wait=5&since=stale_hash", headers=hdr)
         assert r_changed.status_code == 200
         assert r_changed.headers.get("X-Display-Hash") == sig
+
+        # Next Page cycles through screens and Message renders cleanly without warning flash
+        r_next = client.post("/api/screen/next", headers=hdr)
+        assert r_next.status_code == 200
+        assert r_next.json()["screen"] == "clock"
+
+        r_msg = client.post("/api/message", json={"text": "HELLO WORLD"}, headers=hdr)
+        assert r_msg.status_code == 200
+        assert r_msg.json()["display"]["mode"] == "msg"
+        assert r_msg.json()["display"]["icon"] == "msg"
+        assert r_msg.json()["display"]["title"] == "HELLO WORLD"
+
+
+def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
+    from backend.llm import _heuristic_capture
+    cap = _heuristic_capture("remeber to mail Vpromatics company", "Asia/Kolkata")
+    assert cap["tool"] == "create_task"
+    assert "Vpromatics" in cap["args"]["title"]
+
+    settings = make_settings(tmp_path, stock_watchlist="ICICIBANK.NS")
+    db = Database(settings.turso_database_url, timezone=settings.timezone)
+    db.init_schema()
+    tz = ZoneInfo("Asia/Kolkata")
+    market_ts = int(datetime(2027, 1, 1, 11, 0, 0, tzinfo=tz).timestamp())
+
+    # Simulate chartPreviousClose (2mo ago) being way lower, while regularMarketChangePercent is +0.22%
+    class FakeYahoo:
+        status_code = 200
+        def json(self):
+            return {
+                "chart": {
+                    "result": [{
+                        "meta": {
+                            "regularMarketPrice": 1627.4,
+                            "chartPreviousClose": 1398.0,
+                            "regularMarketChangePercent": 0.222,
+                        },
+                        "indicators": {"quote": [{"close": [1620.0, 1623.8, 1627.4]}]},
+                    }]
+                }
+            }
+
+    with patch("httpx.AsyncClient.get", new=AsyncMock(return_value=FakeYahoo())):
+        res = asyncio.run(run_stock_alerts(db, settings, now_ts=market_ts))
+        assert res["alerts"] == 0
+        assert res["quotes"][0]["pct"] == 0.22
+    db.close()

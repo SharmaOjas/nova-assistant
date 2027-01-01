@@ -473,6 +473,9 @@ void loadSettings() {
   cfg.idleMin = prefs.getInt("idle", 3);
   cfg.rotateSec = prefs.getInt("rotate", 0);
   cfg.bright = prefs.getInt("bright", 160);
+#if !ENABLE_LOCAL_WEB
+  if (cfg.bright < 64) cfg.bright = 160;  // avoid stuck-dim OLED from legacy NVS settings
+#endif
   cfg.night = prefs.getBool("night", true);
   cfg.nightStart = prefs.getInt("ns", 0);
   cfg.nightEnd = prefs.getInt("ne", 7);
@@ -542,9 +545,14 @@ void render() {
 }
 
 void setup() {
+  Serial.begin(115200);
   Wire.begin(21, 22);
   Wire.setClock(400000);
-  oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  Wire.beginTransmission(0x3C);
+  byte i2cErr = Wire.endTransmission();
+  Serial.printf("\n[Nova] OLED 0x3C I2C err=%u\n", i2cErr);
+  bool oledOk = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  Serial.printf("[Nova] oled.begin=%d bright=%d\n", oledOk, cfg.bright);
   oled.setTextColor(W);
   oled.cp437(true);  // proper arrow symbols
   loadSettings();
@@ -556,6 +564,7 @@ void setup() {
 
   WiFi.begin(WIFI_NAME, WIFI_PASS);
   while (WiFi.status() != WL_CONNECTED) delay(300);
+  Serial.printf("[Nova] WiFi IP=%s\n", WiFi.localIP().toString().c_str());
   configTzTime(TIMEZONE, "pool.ntp.org", "time.google.com");
 
   // Upload new code over Wi-Fi: Arduino IDE > Tools > Port > "nova"

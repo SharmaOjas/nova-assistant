@@ -20,6 +20,7 @@
     .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:14px; margin-bottom:12px; }
     .card h2 { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
     .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+    .grid2 { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-bottom:8px; }
     button { font:inherit; font-size:15px; color:var(--text); background:#1f2531; border:1px solid var(--line); border-radius:12px; padding:10px 8px; cursor:pointer; }
     button.sm { font-size:12px; padding:4px 10px; border-radius:8px; }
     button:active { transform:scale(.97); }
@@ -45,6 +46,10 @@
     .badge.acc { background:rgba(94,234,212,.16); color:var(--acc); }
     .badge.urgent { background:rgba(239,68,68,.18); color:#fca5a5; }
     .draft-box { margin-top:8px; background:#0b0e14; border:1px solid var(--line); border-radius:10px; padding:9px; font-size:13px; color:#cbd5e1; white-space:pre-wrap; }
+    .quote-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:6px; margin-bottom:10px; }
+    .quote-pill { background:#0f1218; border:1px solid var(--line); border-radius:10px; padding:8px 10px; display:flex; justify-content:space-between; align-items:center; font-size:13px; }
+    .up { color:var(--acc); }
+    .dn { color:#fca5a5; }
     .done { text-decoration:line-through; color:var(--dim); }
     label { display:block; color:var(--dim); font-size:13px; margin:10px 0 4px; }
   </style>
@@ -66,15 +71,11 @@
   </div>
 
   <div class="card">
-    <h2>Second Brain Capture <span id="capResult" class="muted"></span></h2>
-    <div class="row" style="margin:0">
-      <input id="capInput" placeholder="Task, event, note, or 'focus 25m ...'" maxlength="500">
-      <button class="primary" id="capBtn" style="flex:0 0 88px">Save</button>
+    <h2>Screen Control <span id="screenTtl" class="muted">Auto</span></h2>
+    <div class="grid2">
+      <button class="primary" id="nextPageBtn">Next Page &rsaquo;</button>
+      <button id="autoEyesBtn">Eyes (Auto)</button>
     </div>
-  </div>
-
-  <div class="card">
-    <h2>Manual Screen Override <span id="screenTtl" class="muted"></span></h2>
     <div class="grid3" id="screenBar"></div>
   </div>
 
@@ -83,6 +84,27 @@
     <div class="oled-preview">
       <div class="oled-title" id="oledTitle">EYES · HAPPY</div>
       <div class="oled-sub" id="oledSub">Idle</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Second Brain Capture <span id="capResult" class="muted"></span></h2>
+    <div class="row" style="margin:0">
+      <input id="capInput" placeholder="Task, event, note, or 'focus 25m ...'" maxlength="500">
+      <button class="primary" id="capBtn" style="flex:0 0 88px">Save</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Send to Nova OLED</h2>
+    <div class="row" style="margin:0">
+      <input id="msgText" placeholder="Show a clean note on Nova (max 42 chars)" maxlength="42">
+      <button class="primary" id="sendMsgBtn" style="flex:0 0 88px">Show</button>
+    </div>
+    <div class="row">
+      <input id="alertTitle" placeholder="Urgent alert title (max 21)" maxlength="21">
+      <input id="alertSub" placeholder="Subtitle (max 21)" maxlength="21">
+      <button id="sendAlert" style="flex:0 0 76px">Flash</button>
     </div>
   </div>
 
@@ -101,8 +123,10 @@
   </div>
 
   <div class="card">
-    <h2>Follow-Up Radar <button class="sm" id="scanFollowups">Scan &gt;48h</button></h2>
-    <div id="followupBox" class="muted">No unanswered follow-ups</div>
+    <h2>Signals, Stocks &amp; Weather <span><button class="sm" id="runSignals">Check</button> <button class="sm" id="clearSignals">Clear</button></span></h2>
+    <div id="weatherLine" class="muted" style="margin-bottom:8px">Weather not synced yet</div>
+    <div id="quotesBox"></div>
+    <div id="signalBox" class="muted">No recent signals</div>
   </div>
 
   <div class="card">
@@ -111,20 +135,18 @@
   </div>
 
   <div class="card">
+    <h2>Follow-Up Radar <button class="sm" id="scanFollowups">Scan &gt;48h</button></h2>
+    <div id="followupBox" class="muted">No unanswered follow-ups</div>
+  </div>
+
+  <div class="card">
+    <h2>Flights Near Home <button class="sm" id="refreshRadar">Scan</button></h2>
+    <div id="radarBox" class="muted">Tap Scan or switch OLED to Radar</div>
+  </div>
+
+  <div class="card">
     <h2>Captured Tasks &amp; Notes</h2>
     <div id="capturedBox" class="muted">Nothing captured yet</div>
-  </div>
-
-  <div class="card">
-    <h2>Apple Health &amp; Steps <span id="healthBadge" class="muted"></span></h2>
-    <div id="healthBox" class="muted">Waiting for iOS Shortcut sync</div>
-    <div class="bar" style="margin-top:8px"><div id="stepBar"></div></div>
-  </div>
-
-  <div class="card">
-    <h2>Signals &amp; Weather <button class="sm" id="runSignals">Check</button></h2>
-    <div id="weatherLine" class="muted" style="margin-bottom:6px">Weather not synced yet</div>
-    <div id="signalBox" class="muted">No recent signals</div>
   </div>
 
   <div class="card">
@@ -133,14 +155,9 @@
   </div>
 
   <div class="card">
-    <h2>Push Micro-Alert (18s)</h2>
-    <div class="row" style="margin:0">
-      <input id="alertTitle" placeholder="Title (max 21 chars)" maxlength="21">
-    </div>
-    <div class="row">
-      <input id="alertSub" placeholder="Subtitle (max 21 chars)" maxlength="21">
-      <button class="primary" id="sendAlert" style="flex:0 0 88px">Flash</button>
-    </div>
+    <h2>Apple Health &amp; Steps <span id="healthBadge" class="muted"></span></h2>
+    <div id="healthBox" class="muted">Waiting for iOS Shortcut sync</div>
+    <div class="bar" style="margin-top:8px"><div id="stepBar"></div></div>
   </div>
 
   <div class="card">
@@ -151,6 +168,13 @@
   <div class="card">
     <details>
       <summary style="cursor:pointer"><h2 style="margin:0">Settings <span>&#9662;</span></h2></summary>
+      <label>Auto-rotate pages when idle</label>
+      <select id="s_rot">
+        <option value="0">Off (Stay on Eyes)</option>
+        <option value="30">Every 30 seconds</option>
+        <option value="60">Every 60 seconds</option>
+        <option value="120">Every 2 minutes</option>
+      </select>
       <label>Night mode (sleepy eyes)</label>
       <div class="row" style="margin:0">
         <select id="s_night"><option value="1">On</option><option value="0">Off</option></select>
@@ -174,8 +198,8 @@
   <script>
     const $ = id => document.getElementById(id);
     const MOODS = [['happy','Happy'],['love','Love'],['surprised','Wow'],['tired','Tired'],['angry','Focused'],['sleepy','Sleepy']];
-    const SCREENS = [['auto','Eyes (Auto)'],['clock','Clock'],['plan','Plan'],['focus','Focus'],['mail','Mail'],['weather','Weather']];
-    let fmin = 25, S = null, syncedAt = 0, loaded = false;
+    const SCREENS = [['clock','Clock'],['plan','Plan'],['focus','Focus'],['mail','Mail'],['weather','Weather'],['radar','Radar']];
+    let fmin = 25, S = null, syncedAt = 0, loaded = false, inflight = false;
 
     const getKey = () => localStorage.getItem('nova_api_key') || '';
     const hdrs = () => ({ 'Content-Type': 'application/json', 'X-Nova-Key': getKey() });
@@ -218,13 +242,30 @@
       $('moods').appendChild(b);
     }
 
+    function setActiveScreenBtn(ov) {
+      $('autoEyesBtn').classList.toggle('on', ov === 'auto');
+      for (const x of $('screenBar').children) x.classList.toggle('on', x.dataset.s === ov);
+      $('screenTtl').textContent = ov === 'auto' ? 'Auto' : '5m left';
+    }
+
+    $('nextPageBtn').onclick = () => {
+      $('nextPageBtn').disabled = true;
+      api('/api/screen/next', { method: 'POST' })
+        .then(r => { setActiveScreenBtn(r.screen); if (r.display) paintDisplay(r.display); refresh(); })
+        .finally(() => { $('nextPageBtn').disabled = false; });
+    };
+
+    $('autoEyesBtn').onclick = () => {
+      setActiveScreenBtn('auto');
+      api('/api/screen', { method: 'POST', body: JSON.stringify({ screen: 'auto' }) }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
+    };
+
     for (const [k, label] of SCREENS) {
       const b = document.createElement('button');
       b.textContent = label;
       b.dataset.s = k;
       b.onclick = () => {
-        for (const x of $('screenBar').children) x.classList.toggle('on', x.dataset.s === k);
-        $('screenTtl').textContent = k === 'auto' ? 'Auto' : '5m left';
+        setActiveScreenBtn(k);
         api('/api/screen', { method: 'POST', body: JSON.stringify({ screen: k, seconds: 300 }) }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
       };
       $('screenBar').appendChild(b);
@@ -253,15 +294,24 @@
           $('capInput').value = '';
           $('capResult').textContent = `-> ${r.tool}`;
           setTimeout(() => $('capResult').textContent = '', 3000);
+          if (r.display) paintDisplay(r.display);
           refresh();
         })
         .finally(() => { $('capBtn').disabled = false; });
     };
     $('capInput').onkeydown = e => { if (e.key === 'Enter') $('capBtn').click(); };
 
-    $('fstart').onclick = () => api('/api/focus/start', { method: 'POST', body: JSON.stringify({ minutes: fmin, task: $('task').value || 'Focus' }) }).then(refresh);
-    $('fpause').onclick = () => api('/api/focus/pause', { method: 'POST' }).then(refresh);
-    $('fstop').onclick = () => api('/api/focus/stop', { method: 'POST' }).then(refresh);
+    $('sendMsgBtn').onclick = () => {
+      const text = $('msgText').value.trim();
+      if (!text) return;
+      api('/api/message', { method: 'POST', body: JSON.stringify({ text, seconds: 120 }) })
+        .then(r => { $('msgText').value = ''; if (r.display) paintDisplay(r.display); refresh(); });
+    };
+    $('msgText').onkeydown = e => { if (e.key === 'Enter') $('sendMsgBtn').click(); };
+
+    $('fstart').onclick = () => api('/api/focus/start', { method: 'POST', body: JSON.stringify({ minutes: fmin, task: $('task').value || 'Focus' }) }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
+    $('fpause').onclick = () => api('/api/focus/pause', { method: 'POST' }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
+    $('fstop').onclick = () => api('/api/focus/stop', { method: 'POST' }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
 
     $('sendAlert').onclick = () => {
       const title = $('alertTitle').value.trim();
@@ -269,17 +319,20 @@
       api('/api/alerts', {
         method: 'POST',
         body: JSON.stringify({ title, subtitle: $('alertSub').value.trim(), priority: 90, ttl_seconds: 18, icon: 'bell', mood: 'surprised' })
-      }).then(() => { $('alertTitle').value = ''; $('alertSub').value = ''; refresh(); });
+      }).then(r => { $('alertTitle').value = ''; $('alertSub').value = ''; if (r.display) paintDisplay(r.display); refresh(); });
     };
 
     $('syncCal').onclick = () => api('/api/calendar/sync', { method: 'POST' }).then(refresh);
     $('syncMail').onclick = () => api('/api/gmail/sync', { method: 'POST' }).then(refresh);
     $('scanFollowups').onclick = () => api('/api/followups/scan', { method: 'POST' }).then(refresh);
     $('runSignals').onclick = () => api('/api/signals/run', { method: 'POST' }).then(refresh);
+    $('clearSignals').onclick = () => api('/api/signals/clear', { method: 'POST' }).then(refresh);
+    $('refreshRadar').onclick = () => api('/api/radar/refresh', { method: 'POST' }).then(refresh);
 
     $('saveSet').onclick = () => api('/api/settings', {
       method: 'POST',
       body: JSON.stringify({
+        rotate_sec: +$('s_rot').value || 0,
         night_enabled: $('s_night').value === '1',
         night_start_hour: +$('s_ns').value,
         night_end_hour: +$('s_ne').value,
@@ -310,12 +363,12 @@
       $('clock').textContent = s.local_time;
       $('status').textContent = `${s.stats.focus_minutes}m focused today · ${s.stats.sessions_completed} sessions · ${s.stats.streak_days}d streak`;
 
-      const d = s.display;
-      paintDisplay(d);
+      paintDisplay(s.display);
 
       const ov = s.screen_override || 'auto';
+      $('autoEyesBtn').classList.toggle('on', ov === 'auto');
       for (const b of $('screenBar').children) b.classList.toggle('on', b.dataset.s === ov);
-      $('screenTtl').textContent = ov === 'auto' ? 'Auto' : `${Math.ceil((s.screen_override_ttl || 0) / 60)}m left`;
+      $('screenTtl').textContent = ov === 'auto' ? 'Auto' : (ov === 'msg' ? 'Note active' : `${Math.max(1, Math.ceil((s.screen_override_ttl || 0) / 60))}m left`);
 
       const f = s.focus;
       $('fphase').textContent = !f ? 'ready' : f.paused ? 'paused' : f.phase;
@@ -326,25 +379,34 @@
       if (f && f.task && document.activeElement !== $('task')) $('task').value = f.task;
       $('fstats').textContent = `Today: ${s.stats.focus_minutes} min · ${s.stats.sessions_completed} sessions · Streak: ${s.stats.streak_days} days`;
 
-      for (const b of $('moods').children) b.classList.toggle('on', b.dataset.k === d.mood);
+      for (const b of $('moods').children) b.classList.toggle('on', b.dataset.k === s.display.mood);
 
-      const fu = s.follow_ups || [];
-      if (fu.length) {
-        $('followupBox').innerHTML = fu.map(x => {
-          const hrs = Math.max(48, Math.floor((Date.now()/1000 - x.sent_at) / 3600));
-          return `<div class="item">
-            <div class="item-top"><span class="badge warn">FOLLOW UP · ${hrs}h</span><span class="muted">${esc(x.account_label)}</span></div>
-            <div style="margin-top:4px"><b>${esc(x.subject)}</b></div>
-            <div class="muted">${esc(x.recipient)}${x.reason ? ' · ' + esc(x.reason) : ''}</div>
-            ${x.suggested_nudge ? `<div class="draft-box">${esc(x.suggested_nudge)}</div>` : ''}
-            <div class="row" style="margin-top:8px">
-              ${x.suggested_nudge ? `<button class="sm" onclick='copyText(${JSON.stringify(x.suggested_nudge)}, this)'>Copy Nudge</button>` : ''}
-              <button class="sm" onclick='dismissFollowup(${JSON.stringify(x.thread_id)})'>Dismiss</button>
-            </div>
-          </div>`;
-        }).join('');
+      if (s.weather) {
+        const t = s.weather.temp_c != null ? `${s.weather.temp_c}°C ${s.weather.condition || ''} · ` : '';
+        $('weatherLine').textContent = `${t}Rain (2h): ${s.weather.rain_prob_2h}% · Clouds: ${s.weather.cloud_cover}% · Vis: ${s.weather.visibility_km} km`;
+      }
+
+      const qs = s.stock_quotes || [];
+      if (qs.length) {
+        $('quotesBox').innerHTML = `<div class="quote-grid">${qs.map(q => `
+          <div class="quote-pill">
+            <b>${esc(q.short)}</b>
+            <span>${q.price} <span class="${q.pct >= 0 ? 'up' : 'dn'}">${q.pct >= 0 ? '+' : ''}${q.pct}%</span></span>
+          </div>`).join('')}</div>`;
       } else {
-        $('followupBox').textContent = 'No unanswered follow-ups';
+        $('quotesBox').innerHTML = '';
+      }
+
+      const sigs = s.signals || [];
+      if (sigs.length) {
+        $('signalBox').innerHTML = sigs.map(x => `
+          <div class="item">
+            <div class="item-top"><span class="badge warn">${esc(x.category)}</span></div>
+            <div style="margin-top:4px"><b>${esc(x.title)}</b></div>
+            <div class="muted">${esc(x.detail)}</div>
+          </div>`).join('');
+      } else {
+        $('signalBox').textContent = 'No recent signals';
       }
 
       $('draftsBadge').innerHTML = s.ready_drafts_count ? `<span class="badge acc">${s.ready_drafts_count} DRAFTS READY</span>` : '';
@@ -368,6 +430,37 @@
           </div>`).join('');
       } else {
         $('mailBox').textContent = 'No triaged emails yet';
+      }
+
+      const fu = s.follow_ups || [];
+      if (fu.length) {
+        $('followupBox').innerHTML = fu.map(x => {
+          const hrs = Math.max(48, Math.floor((Date.now()/1000 - x.sent_at) / 3600));
+          return `<div class="item">
+            <div class="item-top"><span class="badge warn">FOLLOW UP · ${hrs}h</span><span class="muted">${esc(x.account_label)}</span></div>
+            <div style="margin-top:4px"><b>${esc(x.subject)}</b></div>
+            <div class="muted">${esc(x.recipient)}${x.reason ? ' · ' + esc(x.reason) : ''}</div>
+            ${x.suggested_nudge ? `<div class="draft-box">${esc(x.suggested_nudge)}</div>` : ''}
+            <div class="row" style="margin-top:8px">
+              ${x.suggested_nudge ? `<button class="sm" onclick='copyText(${JSON.stringify(x.suggested_nudge)}, this)'>Copy Nudge</button>` : ''}
+              <button class="sm" onclick='dismissFollowup(${JSON.stringify(x.thread_id)})'>Dismiss</button>
+            </div>
+          </div>`;
+        }).join('');
+      } else {
+        $('followupBox').textContent = s.capabilities && !s.capabilities.gmail_oauth
+          ? 'Add GOOGLE_CLIENT_ID / GOOGLE_REFRESH_TOKEN on Render for >48h sent-mail scan'
+          : 'No unanswered follow-ups';
+      }
+
+      const planes = (s.radar && s.radar.planes) || [];
+      if (planes.length) {
+        $('radarBox').innerHTML = planes.map(p => `
+          <div class="item">
+            <div class="item-top"><b>${esc(p.call)}</b><span class="muted">${p.alt_ft} ft · ${p.km} km</span></div>
+          </div>`).join('');
+      } else {
+        $('radarBox').textContent = s.radar ? 'No planes nearby right now' : 'Tap Scan or switch OLED to Radar';
       }
 
       const cap = s.captured_items || [];
@@ -409,22 +502,8 @@
         $('stepBar').style.width = '0%';
       }
 
-      if (s.weather) {
-        $('weatherLine').textContent = `Rain (2h): ${s.weather.rain_prob_2h}% · Clouds: ${s.weather.cloud_cover}% · Vis: ${s.weather.visibility_km} km`;
-      }
-      const sigs = s.signals || [];
-      if (sigs.length) {
-        $('signalBox').innerHTML = sigs.map(x => `
-          <div class="item">
-            <div class="item-top"><span class="badge warn">${esc(x.category)}</span></div>
-            <div style="margin-top:4px"><b>${esc(x.title)}</b></div>
-            <div class="muted">${esc(x.detail)}</div>
-          </div>`).join('');
-      } else {
-        $('signalBox').textContent = 'No recent signals';
-      }
-
       if (!loaded) {
+        $('s_rot').value = String(s.settings.rotate_sec || 0);
         $('s_night').value = s.settings.night_enabled ? '1' : '0';
         $('s_ns').value = String(s.settings.night_start_hour);
         $('s_ne').value = String(s.settings.night_end_hour);
@@ -444,7 +523,6 @@
       $('fbar').style.width = !f ? '0%' : (100 * (1 - left / f.duration_sec)) + '%';
     }
 
-    let inflight = false;
     function refresh() {
       if (inflight) return;
       if (!getKey()) { $('authCard').style.display = ''; $('status').textContent = 'Enter X-Nova-Key to unlock'; return; }

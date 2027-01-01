@@ -93,12 +93,10 @@ async def run_stock_alerts(
         db.record_job_run("stock_signals", "skipped", "No STOCK_WATCHLIST configured", ts + 300, ts)
         return {"status": "skipped", "alerts": 0}
 
-    if not force_market_open and not _is_market_open(settings, ts):
-        db.record_job_run("stock_signals", "skipped", "Market closed", ts + 300, ts)
-        return {"status": "market_closed", "alerts": 0}
-
+    market_open = force_market_open or _is_market_open(settings, ts)
     date_str = datetime.fromtimestamp(ts, tz=ZoneInfo(settings.market_tz)).strftime("%Y-%m-%d")
     alerts_emitted = 0
+    quotes: list[dict[str, Any]] = []
 
     try:
         async with httpx.AsyncClient(
@@ -121,30 +119,42 @@ async def run_stock_alerts(
                 if len(closes) < 2:
                     continue
                 price = float(meta.get("regularMarketPrice") or closes[-1])
-                prev_close = float(meta.get("chartPreviousClose") or closes[-2])
-                short_sym = sym.split(".")[0].upper()[:8]
-
-                if prev_close > 0:
-                    pct = ((price - prev_close) / prev_close) * 100.0
-                    if abs(pct) >= settings.stock_move_pct_threshold:
-                        emitted = _emit_signal(
-                            db=db,
-                            dedupe_key=f"stock:{sym}:move:{date_str}",
-                            category="stock",
-                            priority=84,
-                            mood="surprised",
-                            icon="bell",
-                            oled_title=f"{short_sym} {pct:+.1f}%",
-                            oled_subtitle=f"PRICE {price:.2f}",
-                            web_title=f"{sym} {pct:+.2f}%",
-                            web_detail=f"Price {price:.2f} vs prev close {prev_close:.2f}",
-                            ttl_seconds=18,
-                            now_ts=ts,
-                        )
-                        if emitted:
-                            alerts_emitted += 1
-
+                # NOTE: meta["chartPreviousClose"] is the start of the 2mo window, NOT yesterday's close!
+                prev_close = float(meta.get("previousClose") or closes[-2])
+                pct = float(meta["regularMarketChangePercent"]) if meta.get("regularMarketChangePercent") is not None else (
+                    ((price - prev_close) / prev_close) * 100.0 if prev_close > 0 else 0.0
+                )
                 rsi = compute_rsi(closes[:-1] + [price], period=14)
+                short_sym = sym.split(".")[0].upper()[:8]
+                quotes.append({
+                    "symbol": sym,
+                    "short": short_sym,
+                    "price": round(price, 2),
+                    "pct": round(pct, 2),
+                    "rsi": round(rsi, 1) if rsi is not None else None,
+                })
+
+                if not market_open:
+                    continue
+
+                if prev_close > 0 and abs(pct) >= settings.stock_move_pct_threshold:
+                    emitted = _emit_signal(
+                        db=db,
+                        dedupe_key=f"stock:{sym}:move:{date_str}",
+                        category="stock",
+                        priority=84,
+                        mood="surprised",
+                        icon="stock",
+                        oled_title=f"{short_sym} {pct:+.1f}%",
+                        oled_subtitle=f"PRICE {price:.2f}",
+                        web_title=f"{sym} {pct:+.2f}%",
+                        web_detail=f"Price {price:.2f} vs prev close {prev_close:.2f}",
+                        ttl_seconds=18,
+                        now_ts=ts,
+                    )
+                    if emitted:
+                        alerts_emitted += 1
+
                 if rsi is not None and (rsi <= settings.stock_rsi_low or rsi >= settings.stock_rsi_high):
                     state_tag = "OVERSOLD" if rsi <= settings.stock_rsi_low else "OVERBOUGHT"
                     emitted = _emit_signal(
@@ -153,7 +163,7 @@ async def run_stock_alerts(
                         category="stock",
                         priority=83,
                         mood="surprised",
-                        icon="bell",
+                        icon="stock",
                         oled_title=f"{short_sym} RSI {int(round(rsi))}",
                         oled_subtitle=f"{state_tag} SIGNAL",
                         web_title=f"{sym} RSI {rsi:.1f} ({state_tag})",
@@ -178,7 +188,7 @@ async def run_stock_alerts(
                                 category="stock",
                                 priority=82,
                                 mood="happy" if crossed_up else "tired",
-                                icon="bell",
+                                icon="stock",
                                 oled_title=f"{short_sym} SMA20",
                                 oled_subtitle=f"{direction} 20D SMA",
                                 web_title=f"{sym} crossed {direction.lower()} 20-SMA",
@@ -189,8 +199,11 @@ async def run_stock_alerts(
                             if emitted:
                                 alerts_emitted += 1
 
-        db.record_job_run("stock_signals", "ok", None, ts + 300, ts)
-        return {"status": "ok", "alerts": alerts_emitted}
+        if quotes:
+            db.set_setting("stock_quotes", {"quotes": quotes, "updated_at": ts}, now_ts=ts)
+        status = "ok" if market_open else "market_closed"
+        db.record_job_run("stock_signals", status, None if market_open else "Market closed", ts + 300, ts)
+        return {"status": status, "alerts": alerts_emitted, "quotes": quotes}
     except Exception as exc:
         db.record_job_run("stock_signals", "error", str(exc), ts + 300, ts)
         return {"status": "error", "error": str(exc)}
@@ -267,6 +280,73 @@ async def run_traffic_alerts(db: Database, settings: Settings, now_ts: int | Non
         return {"status": "error", "error": str(exc)}
 
 
+async def _fetch_weather_snapshot(settings: Settings, local_hour: int) -> dict[str, Any]:
+    """Fetch weather from Open-Meteo, falling back automatically to wttr.in on 429/errors."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            res = await client.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": settings.home_lat,
+                    "longitude": settings.home_lon,
+                    "current": "temperature_2m,weather_code",
+                    "hourly": "precipitation_probability,precipitation,cloud_cover,visibility",
+                    "forecast_days": 1,
+                    "timezone": settings.timezone,
+                },
+            )
+            res.raise_for_status()
+            data = res.json()
+            hourly = data.get("hourly", {})
+            probs = hourly.get("precipitation_probability") or []
+            precips = hourly.get("precipitation") or []
+            clouds = hourly.get("cloud_cover") or []
+            vis_list = hourly.get("visibility") or []
+            if local_hour < len(probs):
+                w_probs = [float(p or 0) for p in probs[local_hour : min(len(probs), local_hour + 2)]]
+                w_prec = [float(p or 0) for p in precips[local_hour : min(len(precips), local_hour + 2)]]
+                max_prob = max(w_probs) if w_probs else 0.0
+                max_prec = max(w_prec) if w_prec else 0.0
+                curr_cloud = float(clouds[local_hour] or 100) if local_hour < len(clouds) else 100.0
+                curr_vis_km = float(vis_list[local_hour] or 0) / 1000.0 if local_hour < len(vis_list) else 0.0
+                temp_c = data.get("current", {}).get("temperature_2m")
+                return {
+                    "temp_c": round(float(temp_c)) if temp_c is not None else None,
+                    "condition": "Rain" if max_prob >= 60 else ("Clear" if curr_cloud <= 20 else "Cloudy"),
+                    "rain_prob_2h": int(round(max_prob)),
+                    "rain_mm_2h": round(max_prec, 2),
+                    "cloud_cover": int(round(curr_cloud)),
+                    "visibility_km": round(curr_vis_km, 1),
+                    "source": "open-meteo",
+                }
+        except Exception:
+            pass
+
+        # Fallback: wttr.in (avoids Render shared-IP 429 limits on Open-Meteo)
+        wres = await client.get(f"https://wttr.in/{settings.home_lat:.4f},{settings.home_lon:.4f}?format=j1")
+        wres.raise_for_status()
+        wdata = wres.json()
+        curr = (wdata.get("current_condition") or [{}])[0]
+        hourly_list = ((wdata.get("weather") or [{}])[0].get("hourly") or [])
+        slot = min(len(hourly_list) - 1, local_hour // 3) if hourly_list else -1
+        h_item = hourly_list[slot] if slot >= 0 else {}
+        prob = float(h_item.get("chanceofrain") or 0)
+        prec = float(h_item.get("precipMM") or curr.get("precipMM") or 0)
+        cloud = float(curr.get("cloudcover") or h_item.get("cloudcover") or 0)
+        vis_km = float(curr.get("visibility") or 10)
+        temp_c = curr.get("temp_C")
+        desc = ((curr.get("weatherDesc") or [{}])[0].get("value") or "Clear").strip()
+        return {
+            "temp_c": int(round(float(temp_c))) if temp_c is not None else None,
+            "condition": desc[:20],
+            "rain_prob_2h": int(round(prob)),
+            "rain_mm_2h": round(prec, 2),
+            "cloud_cover": int(round(cloud)),
+            "visibility_km": round(vis_km, 1),
+            "source": "wttr.in",
+        }
+
+
 async def run_weather_alerts(db: Database, settings: Settings, now_ts: int | None = None) -> dict[str, Any]:
     ts = now_ts or int(time.time())
     tz = ZoneInfo(settings.timezone)
@@ -275,86 +355,56 @@ async def run_weather_alerts(db: Database, settings: Settings, now_ts: int | Non
     local_hour = local_dt.hour
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            res = await client.get(
-                "https://api.open-meteo.com/v1/forecast",
-                params={
-                    "latitude": settings.home_lat,
-                    "longitude": settings.home_lon,
-                    "hourly": "precipitation_probability,precipitation,cloud_cover,visibility",
-                    "forecast_days": 1,
-                    "timezone": settings.timezone,
-                },
-            )
-            res.raise_for_status()
-            hourly = res.json().get("hourly", {})
+        snap = await _fetch_weather_snapshot(settings, local_hour)
+        snap["updated_at"] = ts
+        db.set_setting("latest_weather", snap, now_ts=ts)
 
-        probs = hourly.get("precipitation_probability") or []
-        precips = hourly.get("precipitation") or []
-        clouds = hourly.get("cloud_cover") or []
-        vis_list = hourly.get("visibility") or []
-
+        max_prob = float(snap["rain_prob_2h"])
+        max_prec = float(snap["rain_mm_2h"])
+        curr_cloud = float(snap["cloud_cover"])
+        curr_vis_km = float(snap["visibility_km"])
         alerts_emitted = 0
-        if local_hour < len(probs):
-            window_probs = [float(p or 0) for p in probs[local_hour : min(len(probs), local_hour + 2)]]
-            window_prec = [float(p or 0) for p in precips[local_hour : min(len(precips), local_hour + 2)]]
-            max_prob = max(window_probs) if window_probs else 0.0
-            max_prec = max(window_prec) if window_prec else 0.0
-            curr_cloud = float(clouds[local_hour] or 100) if local_hour < len(clouds) else 100.0
-            curr_vis_km = float(vis_list[local_hour] or 0) / 1000.0 if local_hour < len(vis_list) else 0.0
 
-            db.set_setting(
-                "latest_weather",
-                {
-                    "rain_prob_2h": int(round(max_prob)),
-                    "rain_mm_2h": round(max_prec, 2),
-                    "cloud_cover": int(round(curr_cloud)),
-                    "visibility_km": round(curr_vis_km, 1),
-                    "updated_at": ts,
-                },
+        if max_prob >= 60 or max_prec >= 0.5:
+            emitted = _emit_signal(
+                db=db,
+                dedupe_key=f"rain:{date_str}:{local_hour // 3}",
+                category="weather",
+                priority=86,
+                mood="surprised",
+                icon="rain",
+                oled_title="RAIN ALERT",
+                oled_subtitle=f"{int(round(max_prob))}% NEXT 2H",
+                web_title=f"Rain expected ({int(round(max_prob))}%)",
+                web_detail=f"Up to {max_prec:.1f} mm/h expected in the next 2 hours.",
+                ttl_seconds=18,
+                dedupe_ttl=3 * 3600,
                 now_ts=ts,
             )
+            if emitted:
+                alerts_emitted += 1
 
-            if max_prob >= 60 or max_prec >= 0.5:
-                emitted = _emit_signal(
-                    db=db,
-                    dedupe_key=f"rain:{date_str}:{local_hour // 3}",
-                    category="weather",
-                    priority=86,
-                    mood="surprised",
-                    icon="bell",
-                    oled_title="RAIN ALERT",
-                    oled_subtitle=f"{int(round(max_prob))}% NEXT 2H",
-                    web_title=f"Rain expected ({int(round(max_prob))}%)",
-                    web_detail=f"Up to {max_prec:.1f} mm/h expected in the next 2 hours.",
-                    ttl_seconds=18,
-                    dedupe_ttl=3 * 3600,
-                    now_ts=ts,
-                )
-                if emitted:
-                    alerts_emitted += 1
-
-            if 19 <= local_hour <= 23 and curr_cloud <= 20 and curr_vis_km >= 15.0:
-                emitted = _emit_signal(
-                    db=db,
-                    dedupe_key=f"sky:{date_str}",
-                    category="weather",
-                    priority=80,
-                    mood="happy",
-                    icon="moon",
-                    oled_title="CLEAR NIGHT SKY",
-                    oled_subtitle="GOOD STARGAZING",
-                    web_title="Clear Night Sky Tonight",
-                    web_detail=f"Cloud cover {int(round(curr_cloud))}%, visibility {curr_vis_km:.1f} km.",
-                    ttl_seconds=18,
-                    dedupe_ttl=12 * 3600,
-                    now_ts=ts,
-                )
-                if emitted:
-                    alerts_emitted += 1
+        if 19 <= local_hour <= 23 and curr_cloud <= 20 and curr_vis_km >= 10.0:
+            emitted = _emit_signal(
+                db=db,
+                dedupe_key=f"sky:{date_str}",
+                category="weather",
+                priority=52,
+                mood="happy",
+                icon="moon",
+                oled_title="CLEAR NIGHT SKY",
+                oled_subtitle="GOOD STARGAZING",
+                web_title="Clear Night Sky Tonight",
+                web_detail=f"Cloud cover {int(round(curr_cloud))}%, visibility {curr_vis_km:.1f} km.",
+                ttl_seconds=18,
+                dedupe_ttl=12 * 3600,
+                now_ts=ts,
+            )
+            if emitted:
+                alerts_emitted += 1
 
         db.record_job_run("weather_alerts", "ok", None, ts + 900, ts)
-        return {"status": "ok", "alerts": alerts_emitted}
+        return {"status": "ok", "alerts": alerts_emitted, "weather": snap}
     except Exception as exc:
         db.record_job_run("weather_alerts", "error", str(exc), ts + 900, ts)
         return {"status": "error", "error": str(exc)}

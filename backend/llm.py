@@ -212,15 +212,44 @@ def _heuristic_capture(text: str, tz_name: str) -> dict[str, Any]:
 
     tags = re.findall(r"#([a-zA-Z0-9_-]+)", clean)
     stripped = re.sub(r"#[a-zA-Z0-9_-]+", "", clean).strip() or clean
-    if low.startswith(("meet ", "meeting ", "call ", "schedule ", "event ")):
+    stripped_low = stripped.lower()
+
+    # Natural time/event phrases -> calendar event
+    time_match = re.search(r"\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", stripped_low)
+    if time_match or stripped_low.startswith(("meet ", "meeting ", "schedule ", "event ", "appointment ")):
         tz = ZoneInfo(tz_name)
-        start = (datetime.now(tz) + timedelta(hours=1)).replace(second=0, microsecond=0)
+        now = datetime.now(tz)
+        if time_match:
+            hr = int(time_match.group(1)) % 12
+            if time_match.group(3) == "pm":
+                hr += 12
+            mn = int(time_match.group(2) or 0)
+            start = now.replace(hour=hr, minute=mn, second=0, microsecond=0)
+            if "tomorrow" in stripped_low or start <= now:
+                start = start + timedelta(days=1) if ("tomorrow" in stripped_low or start <= now - timedelta(minutes=5)) else start
+        else:
+            start = (now + timedelta(hours=1)).replace(second=0, microsecond=0)
         return {
             "tool": "create_calendar_event",
             "args": {"title": stripped[:80], "start_iso": start.isoformat(), "duration_minutes": 30, "location": ""},
         }
-    if low.startswith(("todo", "task", "buy ", "fix ", "send ", "email ", "finish ", "submit ")):
-        return {"tool": "create_task", "args": {"title": stripped[:100], "tags": tags or ["inbox"], "due_hint": ""}}
+
+    # Action / reminder prefixes -> task (including common typos like "remeber")
+    task_prefixes = (
+        "todo", "task", "remember to ", "remeber to ", "remember ", "remeber ",
+        "remind me to ", "remind ", "need to ", "have to ", "dont forget to ", "don't forget to ",
+        "buy ", "fix ", "send ", "mail ", "email ", "call ", "reply ", "check ",
+        "finish ", "submit ", "apply ", "pay ", "book ", "prepare ", "update ",
+    )
+    if stripped_low.startswith(task_prefixes) or any(w in stripped_low for w in (" to mail ", " to email ", " to call ", " to submit ", " to pay ")):
+        title = re.sub(
+            r"^(?:todo[:\s]+|task[:\s]+|(?:please\s+)?(?:remember|remeber|remind\s+me|don'?t\s+forget|need|have)\s+to\s+)",
+            "",
+            stripped,
+            flags=re.IGNORECASE,
+        ).strip() or stripped
+        return {"tool": "create_task", "args": {"title": title[:100], "tags": tags or ["task"], "due_hint": ""}}
+
     return {"tool": "save_note", "args": {"title": stripped[:100], "tags": tags or ["note"]}}
 
 

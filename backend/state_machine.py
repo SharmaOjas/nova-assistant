@@ -13,6 +13,8 @@ from backend.config import Settings
 from backend.db import Database
 
 OLED_MAX_CHARS = 21
+SCREEN_ORDER = ["auto", "clock", "plan", "focus", "mail", "weather", "radar"]
+ROTATE_SCREENS = ["eyes", "clock", "plan", "weather", "mail", "radar"]
 
 
 def clean_oled_text(text: str, max_len: int = OLED_MAX_CHARS) -> str:
@@ -48,7 +50,7 @@ def get_active_screen_override(db: Database, now_ts: int | None = None) -> tuple
     ov = db.get_setting("screen_override")
     if isinstance(ov, dict) and int(ov.get("expires_at", 0)) > ts:
         screen = str(ov.get("screen", "auto"))
-        if screen in {"clock", "plan", "focus", "mail", "weather"}:
+        if screen in {"clock", "plan", "focus", "mail", "weather", "radar", "msg"}:
             return screen, int(ov["expires_at"]) - ts
     return "auto", 0
 
@@ -168,18 +170,56 @@ def _render_screen_override(
             "ttl_seconds": ttl,
         }
 
+    if screen == "radar":
+        r = db.get_setting("latest_radar")
+        planes = r.get("planes", []) if isinstance(r, dict) else []
+        if planes:
+            p = planes[0]
+            trend = "^" if p.get("rate_fpm", 0) > 300 else ("v" if p.get("rate_fpm", 0) < -300 else "")
+            title = f"{p.get('call', '?')} {p.get('alt_ft', 0)}FT{trend}"
+            sub = f"{p.get('km', 0)}KM {p.get('type', '?')} ({len(planes)} NEAR)"
+        else:
+            title = "FLIGHT RADAR"
+            sub = "NO PLANES NEARBY"
+        return {
+            "mode": "radar",
+            "mood": "neutral",
+            "icon": "plane",
+            "title": clean_oled_text(title),
+            "subtitle": clean_oled_text(sub),
+            "priority": 75,
+            "ttl_seconds": ttl,
+        }
+
+    if screen == "msg":
+        ov = db.get_setting("screen_override") or {}
+        return {
+            "mode": "msg",
+            "mood": "happy",
+            "icon": "msg",
+            "title": clean_oled_text(str(ov.get("title") or "NOVA NOTE")),
+            "subtitle": clean_oled_text(str(ov.get("subtitle") or "")),
+            "priority": 78,
+            "ttl_seconds": ttl,
+        }
+
     # screen == "weather"
     w = db.get_setting("latest_weather")
     if isinstance(w, dict):
-        title = f"RAIN {w.get('rain_prob_2h', 0)}% CLD {w.get('cloud_cover', 0)}%"
-        sub = f"VIS {w.get('visibility_km', 0)} KM"
+        temp = w.get("temp_c")
+        cond = str(w.get("condition") or "").upper()
+        if temp is not None:
+            title = f"{temp}C {cond}".strip()
+        else:
+            title = f"RAIN {w.get('rain_prob_2h', 0)}% CLD {w.get('cloud_cover', 0)}%"
+        sub = f"RAIN {w.get('rain_prob_2h', 0)}% VIS {w.get('visibility_km', 0)}KM"
     else:
         title = "WEATHER"
         sub = "PRESS CHECK IN WEB"
     return {
         "mode": "weather",
         "mood": "neutral",
-        "icon": "moon" if dt.hour >= 19 or dt.hour < 6 else "bell",
+        "icon": "rain" if isinstance(w, dict) and w.get("rain_prob_2h", 0) >= 50 else ("moon" if dt.hour >= 19 or dt.hour < 6 else "rain"),
         "title": clean_oled_text(title),
         "subtitle": clean_oled_text(sub),
         "priority": 75,
@@ -273,7 +313,18 @@ def compute_display_state(
             "ttl_seconds": 60,
         }
 
-    # 6. Default Idle Eyes (honour temporary mood override, else evening step accountability)
+    # 6. Auto-rotate pages if enabled (when idle)
+    rotate_sec = int(db.get_setting("rotate_sec", 0))
+    if rotate_sec >= 15:
+        idx = int(ts // rotate_sec) % len(ROTATE_SCREENS)
+        rot_screen = ROTATE_SCREENS[idx]
+        if rot_screen != "eyes":
+            rem_rot = max(5, rotate_sec - (ts % rotate_sec))
+            payload = _render_screen_override(db, settings, rot_screen, rem_rot, ts)
+            payload["priority"] = 15
+            return payload
+
+    # 7. Default Idle Eyes (honour temporary mood override, else evening step accountability)
     mood = "happy"
     override = db.get_setting("mood_override")
     if isinstance(override, dict) and int(override.get("expires_at", 0)) > ts:

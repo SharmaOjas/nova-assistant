@@ -171,6 +171,27 @@ void drawCloudIcon(const char* icon, int cx, int cy) {
   } else if (strcmp(icon, "moon") == 0) {
     oled.fillCircle(cx - 1, cy, 9, W);
     oled.fillCircle(cx + 4, cy - 2, 8, B);
+  } else if (strcmp(icon, "rain") == 0 || strcmp(icon, "weather") == 0) {
+    oled.fillCircle(cx - 4, cy - 2, 5, W);
+    oled.fillCircle(cx + 3, cy - 4, 6, W);
+    oled.fillRect(cx - 5, cy - 2, 11, 5, W);
+    oled.drawLine(cx - 4, cy + 5, cx - 6, cy + 9, W);
+    oled.drawLine(cx, cy + 5, cx - 2, cy + 9, W);
+    oled.drawLine(cx + 4, cy + 5, cx + 2, cy + 9, W);
+  } else if (strcmp(icon, "stock") == 0) {
+    oled.drawLine(cx - 10, cy + 6, cx - 3, cy + 1, W);
+    oled.drawLine(cx - 3, cy + 1, cx + 2, cy + 4, W);
+    oled.drawLine(cx + 2, cy + 4, cx + 10, cy - 6, W);
+    oled.drawLine(cx + 5, cy - 6, cx + 10, cy - 6, W);
+    oled.drawLine(cx + 10, cy - 6, cx + 10, cy - 1, W);
+  } else if (strcmp(icon, "plane") == 0) {
+    oled.drawLine(cx - 10, cy, cx + 10, cy, W);
+    oled.drawLine(cx - 2, cy, cx + 3, cy - 8, W);
+    oled.drawLine(cx - 2, cy, cx + 3, cy + 8, W);
+    oled.drawLine(cx - 9, cy, cx - 11, cy - 4, W);
+  } else if (strcmp(icon, "msg") == 0) {
+    oled.drawRoundRect(cx - 11, cy - 8, 22, 14, 3, W);
+    oled.drawTriangle(cx - 4, cy + 6, cx + 2, cy + 6, cx - 6, cy + 11, W);
   } else {
     // bell / alert
     oled.drawTriangle(cx, cy - 10, cx - 10, cy + 8, cx + 10, cy + 8, W);

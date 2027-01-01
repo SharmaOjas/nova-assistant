@@ -601,6 +601,11 @@ class Database:
             rows = self._cache_set("signals", _rows_to_dicts(cur))
             return list(rows[:limit])
 
+    def clear_signals(self) -> None:
+        with self._lock:
+            self._execute("DELETE FROM signal_logs", (), commit=True)
+            self._cache_del("signals")
+
     # ---- Display alerts & deduplication ----
 
     def enqueue_alert(
@@ -680,6 +685,18 @@ class Database:
             self._cache_del("alerts")
             self._notify_change()
         return cur.rowcount > 0
+
+    def dismiss_manual_alerts(self, now_ts: int | None = None) -> int:
+        ts = now_ts or int(time.time())
+        cur = self._execute(
+            "UPDATE display_alerts SET dismissed_at = ? WHERE dismissed_at IS NULL AND expires_at > ? AND dedupe_key LIKE 'manual:%'",
+            (ts, ts),
+            commit=True,
+        )
+        if cur.rowcount > 0:
+            self._cache_del("alerts")
+            self._notify_change()
+        return cur.rowcount
 
     def prune_expired(self, now_ts: int | None = None) -> None:
         ts = now_ts or int(time.time())

@@ -21,8 +21,15 @@ from backend.capture_service import handle_capture
 from backend.config import Settings, get_settings
 from backend.db import Database
 from backend.gmail_service import scan_sent_followups, sync_gmail_triage
+from backend.radar_service import fetch_nearby_flights
 from backend.scheduler import create_scheduler, hydrate_and_recover
-from backend.state_machine import clean_oled_text, compute_display_state, display_signature, get_active_screen_override
+from backend.state_machine import (
+    SCREEN_ORDER,
+    clean_oled_text,
+    compute_display_state,
+    display_signature,
+    get_active_screen_override,
+)
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 
@@ -60,6 +67,7 @@ class SettingsUpdateRequest(BaseModel):
     calendar_plan_lead_minutes: int | None = Field(default=None, ge=1, le=60)
     evening_start_hour: int | None = Field(default=None, ge=12, le=23)
     daily_step_target: int | None = Field(default=None, ge=1000, le=50000)
+    rotate_sec: int | None = Field(default=None, ge=0, le=600)
 
 
 class MoodRequest(BaseModel):
@@ -68,8 +76,13 @@ class MoodRequest(BaseModel):
 
 
 class ScreenOverrideRequest(BaseModel):
-    screen: str = Field(pattern="^(auto|clock|plan|focus|mail|weather)$")
+    screen: str = Field(pattern="^(auto|clock|plan|focus|mail|weather|radar)$")
     seconds: int = Field(default=300, ge=15, le=3600)
+
+
+class MessageCardRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=60)
+    seconds: int = Field(default=120, ge=10, le=3600)
 
 
 class CaptureRequest(BaseModel):
@@ -217,6 +230,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         tz = ZoneInfo(settings.timezone)
         local_time = datetime.fromtimestamp(now_ts, tz=tz).strftime("%H:%M")
         active_screen, screen_ttl = get_active_screen_override(db, now_ts)
+        has_oauth = bool(settings.google_client_id and settings.google_client_secret and settings.google_refresh_token)
         return {
             "local_time": local_time,
             "display": display,
@@ -231,7 +245,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "follow_ups": db.list_follow_ups(status="open", limit=15),
             "captured_items": db.list_captured_items(limit=20),
             "signals": db.list_signals(limit=12),
+            "stock_quotes": (db.get_setting("stock_quotes") or {}).get("quotes", []),
             "weather": db.get_setting("latest_weather"),
+            "radar": db.get_setting("latest_radar"),
+            "capabilities": {
+                "llm": bool(settings.effective_llm_key),
+                "gmail_oauth": has_oauth,
+                "apps_script": bool(settings.google_calendar_script_url),
+                "stocks": bool(settings.stock_watchlist.strip()),
+            },
             "settings": {
                 "night_enabled": bool(db.get_setting("night_enabled", True)),
                 "night_start_hour": int(db.get_setting("night_start_hour", settings.night_start_hour)),
@@ -241,6 +263,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 ),
                 "evening_start_hour": int(db.get_setting("evening_start_hour", settings.evening_start_hour)),
                 "daily_step_target": int(db.get_setting("daily_step_target", settings.daily_step_target)),
+                "rotate_sec": int(db.get_setting("rotate_sec", 0)),
             },
         }
 
@@ -318,6 +341,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             db.set_setting("evening_start_hour", body.evening_start_hour, now_ts)
         if body.daily_step_target is not None:
             db.set_setting("daily_step_target", body.daily_step_target, now_ts)
+        if body.rotate_sec is not None:
+            db.set_setting("rotate_sec", body.rotate_sec, now_ts)
         return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
 
     @app.post("/api/mood", dependencies=[Depends(require_nova_key)])
@@ -326,17 +351,53 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         db.set_setting("mood_override", {"mood": body.mood, "expires_at": now_ts + body.seconds}, now_ts)
         return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
 
-    @app.post("/api/screen", dependencies=[Depends(require_nova_key)])
-    def set_screen_override(body: ScreenOverrideRequest) -> dict[str, Any]:
+    async def _activate_screen(screen: str, seconds: int) -> dict[str, Any]:
         now_ts = int(time.time())
-        if body.screen == "auto":
+        if screen == "weather":
+            w = db.get_setting("latest_weather")
+            if not isinstance(w, dict) or (now_ts - int(w.get("updated_at", 0))) > 600:
+                await run_weather_alerts(db, settings, now_ts=now_ts)
+        elif screen == "radar":
+            await fetch_nearby_flights(db, settings)
+        elif screen == "mail" and not db.list_mail_items(limit=1):
+            await sync_gmail_triage(db, settings)
+
+        if screen == "auto":
             db.set_setting("screen_override", None, now_ts)
         else:
-            db.set_setting("screen_override", {"screen": body.screen, "expires_at": now_ts + body.seconds}, now_ts)
-        return {
-            "screen": body.screen,
-            "display": compute_display_state(db, settings, now_ts),
-        }
+            db.set_setting("screen_override", {"screen": screen, "expires_at": now_ts + seconds}, now_ts)
+        return {"screen": screen, "display": compute_display_state(db, settings, now_ts)}
+
+    @app.post("/api/screen", dependencies=[Depends(require_nova_key)])
+    async def set_screen_override(body: ScreenOverrideRequest) -> dict[str, Any]:
+        return await _activate_screen(body.screen, body.seconds)
+
+    @app.post("/api/screen/next", dependencies=[Depends(require_nova_key)])
+    async def next_screen_override(seconds: int = Query(default=300, ge=15, le=3600)) -> dict[str, Any]:
+        curr, _ = get_active_screen_override(db)
+        idx = SCREEN_ORDER.index(curr) if curr in SCREEN_ORDER else 0
+        nxt = SCREEN_ORDER[(idx + 1) % len(SCREEN_ORDER)]
+        return await _activate_screen(nxt, seconds)
+
+    @app.post("/api/message", dependencies=[Depends(require_nova_key)])
+    def show_message_card(body: MessageCardRequest) -> dict[str, Any]:
+        now_ts = int(time.time())
+        # Clear any recent manual alert flash so the clean message shows immediately
+        db.dismiss_manual_alerts(now_ts)
+        clean = body.text.strip()
+        line1 = clean_oled_text(clean[:21])
+        line2 = clean_oled_text(clean[21:42]) if len(clean) > 21 else ""
+        db.set_setting(
+            "screen_override",
+            {"screen": "msg", "title": line1, "subtitle": line2, "expires_at": now_ts + body.seconds},
+            now_ts,
+        )
+        return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
+
+    @app.post("/api/radar/refresh", dependencies=[Depends(require_nova_key)])
+    async def refresh_radar() -> dict[str, Any]:
+        radar = await fetch_nearby_flights(db, settings, force=True)
+        return {"radar": radar, "display": compute_display_state(db, settings)}
 
     @app.post("/api/capture", dependencies=[Depends(require_nova_key)])
     async def capture_note(body: CaptureRequest) -> dict[str, Any]:
@@ -391,6 +452,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "weather": weather_res,
             "display": compute_display_state(db, settings),
         }
+
+    @app.post("/api/signals/clear", dependencies=[Depends(require_nova_key)])
+    def clear_signals() -> dict[str, Any]:
+        db.clear_signals()
+        return {"ok": True}
 
     return app
 
