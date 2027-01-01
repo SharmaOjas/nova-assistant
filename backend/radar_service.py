@@ -32,32 +32,12 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
     source = "none"
 
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            # Try adsb.fi first (~1 req/s, zero daily cap)
+        headers = {"User-Agent": "NovaAssistant/1.0"}
+        async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
+            # Try OpenSky first (strong coverage across India / Mumbai)
             try:
-                res = await client.get(f"https://opendata.adsb.fi/api/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/20")
-                if res.status_code == 200:
-                    for a in res.json().get("aircraft", []):
-                        alt = a.get("alt_baro")
-                        plat, plon = a.get("lat"), a.get("lon")
-                        if not isinstance(alt, (int, float)) or plat is None or plon is None:
-                            continue
-                        call = str(a.get("flight") or "UNKNOWN").strip()
-                        planes.append({
-                            "call": call or "UNKNOWN",
-                            "alt_ft": int(round(alt)),
-                            "rate_fpm": int(round(a.get("baro_rate") or 0)),
-                            "type": str(a.get("t") or "?"),
-                            "km": round(_haversine_km(lat, lon, float(plat), float(plon)), 1),
-                        })
-                    source = "adsb.fi"
-            except Exception:
-                pass
-
-            # Fall back to OpenSky if adsb.fi returned 0 planes
-            if not planes:
-                d_lat = 0.22
-                d_lon = 0.25
+                d_lat = 0.35
+                d_lon = 0.35
                 res = await client.get(
                     "https://opensky-network.org/api/states/all",
                     params={
@@ -79,7 +59,30 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
                             "type": "?",
                             "km": round(_haversine_km(lat, lon, float(s[6]), float(s[5])), 1),
                         })
-                    source = "opensky"
+                    if planes:
+                        source = "opensky"
+            except Exception:
+                pass
+
+            # Fall back to adsb.fi (~1 req/s, zero daily cap, includes aircraft type)
+            if not planes:
+                res = await client.get(f"https://opendata.adsb.fi/api/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/35")
+                if res.status_code == 200:
+                    for a in res.json().get("aircraft", []):
+                        alt = a.get("alt_baro")
+                        plat, plon = a.get("lat"), a.get("lon")
+                        if not isinstance(alt, (int, float)) or plat is None or plon is None:
+                            continue
+                        call = str(a.get("flight") or "UNKNOWN").strip()
+                        planes.append({
+                            "call": call or "UNKNOWN",
+                            "alt_ft": int(round(alt)),
+                            "rate_fpm": int(round(a.get("baro_rate") or 0)),
+                            "type": str(a.get("t") or "?"),
+                            "km": round(_haversine_km(lat, lon, float(plat), float(plon)), 1),
+                        })
+                    if planes:
+                        source = "adsb.fi"
     except Exception:
         pass
 
