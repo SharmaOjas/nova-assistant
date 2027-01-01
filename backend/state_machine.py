@@ -181,20 +181,24 @@ def _render_screen_override(
             pct = float(q.get("pct", 0))
             p_str = f"{p:.0f}" if p >= 1000 else f"{p:.1f}"
             sym = str(q.get("short", "STK"))[:7]
+            tag = str(q.get("entry_tag") or "")
             title = f"{sym} {p_str} {pct:+.1f}%"
-            bp = q.get("base_price")
-            if bp is not None:
-                bp_f = float(bp)
-                bd_f = float(q.get("base_diff", 0))
-                bpct = float(q.get("base_pct", 0))
-                b_str = f"{bp_f:.0f}" if bp_f >= 100 else f"{bp_f:.1f}"
-                d_str = f"{bd_f:+.0f}" if abs(bd_f) >= 10 else f"{bd_f:+.1f}"
-                bd_tag = str(q.get("base_date") or "")[-2:] or "29"
-                sub = f"D{bd_tag}:{b_str} {d_str} {bpct:+.1f}%"
+            if tag.startswith("HIT"):
+                sub = f"ENTRY {tag}"
             else:
-                pd_f = float(q.get("prev_diff", 0))
-                sub = f"PREV {pd_f:+.1f} ({idx + 1}/{len(quotes)})"
-            mood = "happy" if pct >= 0 else "neutral"
+                bp = q.get("base_price")
+                if bp is not None:
+                    bp_f = float(bp)
+                    bd_f = float(q.get("base_diff", 0))
+                    bpct = float(q.get("base_pct", 0))
+                    b_str = f"{bp_f:.0f}" if bp_f >= 100 else f"{bp_f:.1f}"
+                    d_str = f"{bd_f:+.0f}" if abs(bd_f) >= 10 else f"{bd_f:+.1f}"
+                    bd_tag = str(q.get("base_date") or "")[-2:] or "29"
+                    sub = f"D{bd_tag}:{b_str} {d_str} {bpct:+.1f}%"
+                else:
+                    pd_f = float(q.get("prev_diff", 0))
+                    sub = f"PREV {pd_f:+.1f} ({idx + 1}/{len(quotes)})"
+            mood = "surprised" if tag.startswith("HIT") else ("happy" if pct >= 0 else "neutral")
         else:
             title = "STOCK WATCHLIST"
             sub = "TAP CHECK IN WEB"

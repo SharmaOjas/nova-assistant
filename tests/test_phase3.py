@@ -272,4 +272,44 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
     assert len(disp["title"]) <= OLED_MAX_CHARS
     assert len(disp["subtitle"]) <= OLED_MAX_CHARS
     assert "D29:" in disp["subtitle"]
+
+    # Verify PDF entry rules trigger deduplicated OLED alert (breakout >= entry AND LT ceiling cross)
+    db.set_setting("stock_entry_rules", [
+        {"id": "jan:KSB.NS", "symbol": "KSB.NS", "plan": "jan", "rule": "above", "entry": 627.0, "stop": 600.0, "t2": 681.0},
+        {"id": "lt:POWERGRID.NS", "symbol": "POWERGRID.NS", "plan": "lt", "rule": "below", "entry": 268.0},
+    ], now_ts=market_ts)
+
+    class FakeEntryYahoo:
+        status_code = 200
+        def __init__(self, px, prev, sym):
+            self.px = px
+            self.prev = prev
+            self.sym = sym
+        def json(self):
+            return {
+                "chart": {
+                    "result": [{
+                        "meta": {"regularMarketPrice": self.px, "previousClose": self.prev},
+                        "timestamp": [ts_dec29, ts_dec31, ts_jan01],
+                        "indicators": {"quote": [{"close": [615.0, self.prev, self.px], "high": [620.0, self.prev, self.px], "low": [610.0, self.prev - 1, self.px - 1]}]},
+                    }]
+                }
+            }
+
+    async def fake_entry_get(self, url, **kwargs):
+        if "KSB" in url:
+            return FakeEntryYahoo(641.3, 622.0, "KSB.NS")
+        if "POWERGRID" in url:
+            return FakeEntryYahoo(266.0, 271.0, "POWERGRID.NS")
+        return FakeEntryYahoo(1627.4, 1623.8, "ICICIBANK.NS")
+
+    with patch("httpx.AsyncClient.get", new=fake_entry_get):
+        r1 = asyncio.run(run_stock_alerts(db, settings, now_ts=market_ts))
+        assert r1["alerts"] >= 2
+        titles = {a["title"] for a in db.get_active_alerts(now_ts=market_ts)}
+        assert "KSB BUY >=627" in titles
+        assert "POWERGRI <=268" in titles
+        # Must deduplicate second run on same day
+        r2 = asyncio.run(run_stock_alerts(db, settings, now_ts=market_ts + 300))
+        assert r2["alerts"] == 0
     db.close()

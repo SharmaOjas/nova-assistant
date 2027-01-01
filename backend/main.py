@@ -14,7 +14,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Response, WebSocket,
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from backend.alerts_engine import run_stock_alerts, run_traffic_alerts, run_weather_alerts
+from backend.alerts_engine import (
+    _normalize_nse_symbol,
+    get_stock_entry_rules,
+    run_stock_alerts,
+    run_traffic_alerts,
+    run_weather_alerts,
+)
 from backend.auth import require_nova_key, verify_key_value
 from backend.calendar_sync import sync_calendar_events
 from backend.capture_service import handle_capture
@@ -88,6 +94,15 @@ class MessageCardRequest(BaseModel):
 
 class CaptureRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
+
+
+class StockRuleRequest(BaseModel):
+    symbol: str = Field(min_length=1, max_length=24)
+    rule: str = Field(default="above", pattern="^(above|below)$")
+    entry: float = Field(gt=0)
+    stop: float | None = Field(default=None, gt=0)
+    t2: float | None = Field(default=None, gt=0)
+    plan: str = Field(default="custom", pattern="^(jan|lt|custom)$")
 
 
 class HealthSyncRequest(BaseModel):
@@ -247,6 +262,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "captured_items": db.list_captured_items(limit=20),
             "signals": db.list_signals(limit=12),
             "stock_quotes": (db.get_setting("stock_quotes") or {}).get("quotes", []),
+            "entry_triggers": (db.get_setting("stock_quotes") or {}).get("entries", []),
+            "stock_rules": get_stock_entry_rules(db),
             "weather": db.get_setting("latest_weather"),
             "radar": db.get_setting("latest_radar"),
             "capabilities": {
@@ -409,6 +426,37 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     async def refresh_radar() -> dict[str, Any]:
         radar = await fetch_nearby_flights(db, settings, force=True)
         return {"radar": radar, "display": compute_display_state(db, settings)}
+
+    @app.post("/api/stocks/rules", dependencies=[Depends(require_nova_key)])
+    async def add_stock_rule(body: StockRuleRequest) -> dict[str, Any]:
+        now_ts = int(time.time())
+        sym = _normalize_nse_symbol(body.symbol)
+        rules = get_stock_entry_rules(db)
+        rule_id = f"{body.plan}:{sym}:{body.rule}:{int(round(body.entry))}"
+        rules = [r for r in rules if r.get("id") != rule_id]
+        rules.insert(0, {
+            "id": rule_id,
+            "symbol": sym,
+            "plan": body.plan,
+            "rule": body.rule,
+            "entry": round(body.entry, 2),
+            **({"stop": round(body.stop, 2)} if body.stop else {}),
+            **({"t2": round(body.t2, 2)} if body.t2 else {}),
+        })
+        db.set_setting("stock_entry_rules", rules, now_ts)
+        res = await run_stock_alerts(db, settings, now_ts=now_ts)
+        return {"ok": True, "rules": rules, "entries": res.get("entries", []), "display": compute_display_state(db, settings)}
+
+    @app.delete("/api/stocks/rules/{rule_id:path}", dependencies=[Depends(require_nova_key)])
+    async def delete_stock_rule(rule_id: str) -> dict[str, Any]:
+        now_ts = int(time.time())
+        rules = [r for r in get_stock_entry_rules(db) if str(r.get("id")) != rule_id]
+        db.set_setting("stock_entry_rules", rules, now_ts)
+        sq = db.get_setting("stock_quotes") or {}
+        if isinstance(sq, dict) and "entries" in sq:
+            sq["entries"] = [e for e in sq["entries"] if str(e.get("id")) != rule_id]
+            db.set_setting("stock_quotes", sq, now_ts)
+        return {"ok": True, "rules": rules}
 
     @app.post("/api/capture", dependencies=[Depends(require_nova_key)])
     async def capture_note(body: CaptureRequest) -> dict[str, Any]:

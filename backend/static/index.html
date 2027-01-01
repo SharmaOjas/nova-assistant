@@ -129,6 +129,13 @@
     <h2>Signals, Stocks &amp; Weather <span><button class="sm" id="runSignals">Check</button> <button class="sm" id="clearSignals">Clear</button></span></h2>
     <div id="weatherLine" class="muted" style="margin-bottom:8px">Weather not synced yet</div>
     <div id="quotesBox"></div>
+    <div id="entriesBox" style="margin:8px 0"></div>
+    <div class="row" style="margin-bottom:10px">
+      <input id="ruleSym" placeholder="Symbol (e.g. BEL)" maxlength="18">
+      <select id="ruleType" style="flex:0 0 112px"><option value="above">&gt;= Entry</option><option value="below">&lt;= Ceiling</option></select>
+      <input id="rulePrice" type="number" step="0.1" placeholder="Price" style="flex:0 0 82px">
+      <button class="sm primary" id="addRuleBtn" style="flex:0 0 60px;padding:9px 6px">Add</button>
+    </div>
     <div id="signalBox" class="muted">No recent signals</div>
   </div>
 
@@ -327,6 +334,16 @@
     $('runSignals').onclick = () => api('/api/signals/run', { method: 'POST' }).then(refresh);
     $('clearSignals').onclick = () => api('/api/signals/clear', { method: 'POST' }).then(refresh);
     $('refreshRadar').onclick = () => api('/api/radar/refresh', { method: 'POST' }).then(refresh);
+    $('addRuleBtn').onclick = () => {
+      const sym = $('ruleSym').value.trim();
+      const price = parseFloat($('rulePrice').value);
+      if (!sym || !(price > 0)) return;
+      api('/api/stocks/rules', {
+        method: 'POST',
+        body: JSON.stringify({ symbol: sym, rule: $('ruleType').value, entry: price })
+      }).then(r => { $('ruleSym').value = ''; $('rulePrice').value = ''; if (r.display) paintDisplay(r.display); refresh(); });
+    };
+    window.delStockRule = id => api(`/api/stocks/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(refresh);
 
     $('saveSet').onclick = () => api('/api/settings', {
       method: 'POST',
@@ -406,6 +423,27 @@
         </table></div>`;
       } else {
         $('quotesBox').innerHTML = '';
+      }
+
+      const ents = s.entry_triggers || [];
+      if (ents.length) {
+        const order = { STOP_HIT: 0, TRIGGERED: 1, TARGET_2R: 2, TOUCHED: 3, IN_ZONE: 4, WAIT: 5 };
+        const sorted = [...ents].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || Math.abs(a.diff_pct) - Math.abs(b.diff_pct));
+        $('entriesBox').innerHTML = `<div class="muted" style="font-size:12px;margin-bottom:6px"><b>Plan Entry Triggers</b> (tap Check to update)</div>` + sorted.map(e => {
+          const stCls = e.status === 'TRIGGERED' || e.status === 'TARGET_2R' ? 'acc' : (e.status === 'STOP_HIT' ? 'urgent' : (e.status === 'IN_ZONE' ? 'acc' : (e.status === 'TOUCHED' ? 'warn' : '')));
+          const op = e.rule === 'above' ? '>=' : '<=';
+          const lbl = e.status === 'TRIGGERED' ? 'ENTRY HIT' : (e.status === 'IN_ZONE' ? 'IN ZONE' : e.status);
+          const extra = e.stop ? ` · SL ${e.stop} · 2R ${e.t2}` : '';
+          return `<div class="item" style="padding:6px 0">
+            <div class="item-top">
+              <span><span class="badge ${stCls}">${lbl}</span> <b>${esc(e.short)}</b> <span class="muted">${op} ${e.entry}</span></span>
+              <span><b>${e.price}</b> <span class="muted">(${e.diff_pct >= 0 ? '+' : ''}${e.diff_pct}%)</span> <button class="sm" onclick='delStockRule(${JSON.stringify(e.id)})'>&times;</button></span>
+            </div>
+            ${extra ? `<div class="muted" style="font-size:12px">${esc(e.plan.toUpperCase())}${extra}</div>` : ''}
+          </div>`;
+        }).join('');
+      } else {
+        $('entriesBox').innerHTML = '';
       }
 
       const sigs = s.signals || [];

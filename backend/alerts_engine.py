@@ -33,6 +33,47 @@ def compute_sma(closes: list[float], period: int = 20) -> float | None:
     return sum(closes[-period:]) / period
 
 
+# Pre-seeded Dec 28/29 PDF investment & January trading entry levels
+DEFAULT_STOCK_RULES: list[dict[str, Any]] = [
+    # January Trading Plan breakouts (trigger when price >= entry)
+    {"id": "jan:NTPCGREEN.NS", "symbol": "NTPCGREEN.NS", "plan": "jan", "rule": "above", "entry": 81.0, "stop": 78.0, "t2": 87.0, "t3": 90.0},
+    {"id": "jan:THANGAMAYL.NS", "symbol": "THANGAMAYL.NS", "plan": "jan", "rule": "above", "entry": 3540.0, "stop": 3370.0, "t2": 3880.0, "t3": 4050.0},
+    {"id": "jan:JSWSTEEL.NS", "symbol": "JSWSTEEL.NS", "plan": "jan", "rule": "above", "entry": 1327.0, "stop": 1292.0, "t2": 1397.0, "t3": 1432.0},
+    {"id": "jan:TMPV.NS", "symbol": "TMPV.NS", "plan": "jan", "rule": "above", "entry": 257.0, "stop": 246.5, "t2": 278.0, "t3": 288.5},
+    {"id": "jan:MUTHOOTFIN.NS", "symbol": "MUTHOOTFIN.NS", "plan": "jan", "rule": "above", "entry": 2535.0, "stop": 2410.0, "t2": 2785.0, "t3": 2910.0},
+    {"id": "jan:PIIND.NS", "symbol": "PIIND.NS", "plan": "jan", "rule": "above", "entry": 1345.0, "stop": 1269.0, "t2": 1497.0, "t3": 1573.0},
+    {"id": "jan:JINDALSAW.NS", "symbol": "JINDALSAW.NS", "plan": "jan", "rule": "above", "entry": 235.0, "stop": 224.5, "t2": 256.0, "t3": 266.5},
+    {"id": "jan:KSB.NS", "symbol": "KSB.NS", "plan": "jan", "rule": "above", "entry": 627.0, "stop": 600.0, "t2": 681.0, "t3": 708.0},
+    {"id": "jan:CAPLIPOINT.NS", "symbol": "CAPLIPOINT.NS", "plan": "jan", "rule": "above", "entry": 2055.0, "stop": 1958.0, "t2": 2249.0, "t3": 2346.0},
+    {"id": "jan:ATUL.NS", "symbol": "ATUL.NS", "plan": "jan", "rule": "above", "entry": 5035.0, "stop": 4810.0, "t2": 5485.0, "t3": 5710.0},
+    # Long-Term Investment Plan ceilings (value zone when price <= entry)
+    {"id": "lt:HDFCBANK.NS", "symbol": "HDFCBANK.NS", "plan": "lt", "rule": "below", "entry": 941.0},
+    {"id": "lt:ICICIBANK.NS", "symbol": "ICICIBANK.NS", "plan": "lt", "rule": "below", "entry": 1641.0},
+    {"id": "lt:POWERGRID.NS", "symbol": "POWERGRID.NS", "plan": "lt", "rule": "below", "entry": 268.0},
+    {"id": "lt:INFY.NS", "symbol": "INFY.NS", "plan": "lt", "rule": "below", "entry": 1170.0},
+    {"id": "lt:ITC.NS", "symbol": "ITC.NS", "plan": "lt", "rule": "below", "entry": 282.0},
+    {"id": "lt:RELIANCE.NS", "symbol": "RELIANCE.NS", "plan": "lt", "rule": "below", "entry": 1201.0},
+    {"id": "lt:TCS.NS", "symbol": "TCS.NS", "plan": "lt", "rule": "below", "entry": 2449.0},
+    {"id": "lt:SUNPHARMA.NS", "symbol": "SUNPHARMA.NS", "plan": "lt", "rule": "below", "entry": 1583.0},
+    {"id": "lt:BEL.NS", "symbol": "BEL.NS", "plan": "lt", "rule": "below", "entry": 344.0},
+    {"id": "lt:JSWSTEEL.NS", "symbol": "JSWSTEEL.NS", "plan": "lt", "rule": "below", "entry": 1080.0},
+]
+
+
+def get_stock_entry_rules(db: Database) -> list[dict[str, Any]]:
+    custom = db.get_setting("stock_entry_rules")
+    if isinstance(custom, list):
+        return custom
+    return [dict(r) for r in DEFAULT_STOCK_RULES]
+
+
+def _normalize_nse_symbol(sym: str) -> str:
+    s = sym.strip().upper()
+    if s and "." not in s and "=" not in s and not s.startswith("^"):
+        return f"{s}.NS"
+    return s
+
+
 def _is_market_open(settings: Settings, now_ts: int) -> bool:
     tz = ZoneInfo(settings.market_tz)
     dt = datetime.fromtimestamp(now_ts, tz=tz)
@@ -88,10 +129,20 @@ async def run_stock_alerts(
     db: Database, settings: Settings, now_ts: int | None = None, force_market_open: bool = False
 ) -> dict[str, Any]:
     ts = now_ts or int(time.time())
-    symbols = [s.strip() for s in settings.stock_watchlist.split(",") if s.strip()]
+    base_symbols = [_normalize_nse_symbol(s) for s in settings.stock_watchlist.split(",") if s.strip()]
+    saved_rules = db.get_setting("stock_entry_rules")
+    use_rules = isinstance(saved_rules, list) or len(base_symbols) >= 4
+    rules = get_stock_entry_rules(db) if use_rules else []
+    symbols = list(dict.fromkeys(base_symbols + [_normalize_nse_symbol(r["symbol"]) for r in rules if r.get("symbol")]))
     if not symbols:
         db.record_job_run("stock_signals", "skipped", "No STOCK_WATCHLIST configured", ts + 300, ts)
         return {"status": "skipped", "alerts": 0}
+
+    rules_by_sym: dict[str, list[dict[str, Any]]] = {}
+    for r in rules:
+        s_key = _normalize_nse_symbol(str(r.get("symbol", "")))
+        if s_key:
+            rules_by_sym.setdefault(s_key, []).append(r)
 
     market_tz = ZoneInfo(settings.market_tz)
     market_open = force_market_open or _is_market_open(settings, ts)
@@ -99,6 +150,7 @@ async def run_stock_alerts(
     baseline_date = str(db.get_setting("stock_baseline_date", settings.stock_baseline_date) or "2026-12-29").strip()[:10]
     alerts_emitted = 0
     quotes: list[dict[str, Any]] = []
+    entry_statuses: list[dict[str, Any]] = []
 
     try:
         async with httpx.AsyncClient(
@@ -153,6 +205,136 @@ async def run_stock_alerts(
 
                 rsi = compute_rsi(closes[:-1] + [price], period=14)
                 short_sym = sym.split(".")[0].upper()[:8]
+
+                # Evaluate PDF / custom entry triggers for this symbol
+                raw_highs = result.get("indicators", {}).get("quote", [{}])[0].get("high", [])
+                raw_lows = result.get("indicators", {}).get("quote", [{}])[0].get("low", [])
+                since_high = max(
+                    [float(raw_highs[i]) for i in range(min(len(timestamps), len(raw_highs)))
+                     if raw_highs[i] is not None and datetime.fromtimestamp(int(timestamps[i]), tz=market_tz).strftime("%Y-%m-%d") >= baseline_date] + [price]
+                )
+                since_low = min(
+                    [float(raw_lows[i]) for i in range(min(len(timestamps), len(raw_lows)))
+                     if raw_lows[i] is not None and datetime.fromtimestamp(int(timestamps[i]), tz=market_tz).strftime("%Y-%m-%d") >= baseline_date] + [price]
+                )
+                sym_tag = ""
+                for rule in rules_by_sym.get(sym, []):
+                    r_type = str(rule.get("rule", "above"))
+                    target = float(rule["entry"])
+                    plan = str(rule.get("plan", "custom"))
+                    stop = float(rule["stop"]) if rule.get("stop") is not None else None
+                    t2 = float(rule["t2"]) if rule.get("t2") is not None else None
+                    t3 = float(rule["t3"]) if rule.get("t3") is not None else None
+
+                    if r_type == "above":
+                        diff_pct = ((price - target) / target) * 100.0 if target > 0 else 0.0
+                        if stop is not None and price <= stop:
+                            st_code = "STOP_HIT"
+                        elif t2 is not None and price >= t2:
+                            st_code = "TARGET_2R"
+                        elif price >= target:
+                            st_code = "TRIGGERED"
+                        elif since_high >= target:
+                            st_code = "TOUCHED"
+                        else:
+                            st_code = "WAIT"
+
+                        entry_statuses.append({
+                            "id": rule.get("id") or f"{plan}:{sym}",
+                            "symbol": sym,
+                            "short": short_sym,
+                            "plan": plan,
+                            "rule": "above",
+                            "entry": round(target, 2),
+                            "stop": stop,
+                            "t2": t2,
+                            "t3": t3,
+                            "price": round(price, 2),
+                            "diff_pct": round(diff_pct, 2),
+                            "status": st_code,
+                        })
+
+                        if st_code in ("TRIGGERED", "TARGET_2R"):
+                            sym_tag = f"HIT>={target:.0f}"
+                            emitted = _emit_signal(
+                                db=db,
+                                dedupe_key=f"entry:above:{sym}:{int(round(target))}:{date_str}",
+                                category="entry",
+                                priority=90,
+                                mood="surprised",
+                                icon="stock",
+                                oled_title=f"{short_sym} BUY >={target:.0f}",
+                                oled_subtitle=f"NOW {price:.1f}" + (f" SL{stop:.0f}" if stop else ""),
+                                web_title=f"{short_sym} ENTRY TRIGGERED (>= Rs {target:.0f})",
+                                web_detail=f"Now {price:.2f} (since {baseline_date} base {base_price or '-'}). "
+                                           + (f"Stop {stop}, 2R {t2}, 3R {t3}" if stop else ""),
+                                ttl_seconds=20,
+                                now_ts=ts,
+                            )
+                            if emitted:
+                                alerts_emitted += 1
+                        elif st_code == "STOP_HIT" and stop is not None:
+                            emitted = _emit_signal(
+                                db=db,
+                                dedupe_key=f"entry:stop:{sym}:{int(round(stop))}:{date_str}",
+                                category="entry",
+                                priority=91,
+                                mood="tired",
+                                icon="stock",
+                                oled_title=f"{short_sym} STOP <={stop:.0f}",
+                                oled_subtitle=f"NOW {price:.1f} REVIEW",
+                                web_title=f"{short_sym} STOP TRIGGERED (<= Rs {stop:.0f})",
+                                web_detail=f"Price {price:.2f} broke stop {stop} (entry was {target}).",
+                                ttl_seconds=20,
+                                now_ts=ts,
+                            )
+                            if emitted:
+                                alerts_emitted += 1
+                    else:
+                        # Ceiling / dip buy (<= target)
+                        diff_pct = ((price - target) / target) * 100.0 if target > 0 else 0.0
+                        crossed_into = prev_close > target >= price
+                        if crossed_into:
+                            st_code = "TRIGGERED"
+                        elif price <= target:
+                            st_code = "IN_ZONE"
+                        elif since_low <= target:
+                            st_code = "TOUCHED"
+                        else:
+                            st_code = "WAIT"
+
+                        entry_statuses.append({
+                            "id": rule.get("id") or f"{plan}:{sym}",
+                            "symbol": sym,
+                            "short": short_sym,
+                            "plan": plan,
+                            "rule": "below",
+                            "entry": round(target, 2),
+                            "price": round(price, 2),
+                            "diff_pct": round(diff_pct, 2),
+                            "status": st_code,
+                        })
+                        if not sym_tag and st_code in ("TRIGGERED", "IN_ZONE"):
+                            sym_tag = f"<= {target:.0f}"
+
+                        if crossed_into:
+                            emitted = _emit_signal(
+                                db=db,
+                                dedupe_key=f"entry:below:{sym}:{int(round(target))}:{date_str}",
+                                category="entry",
+                                priority=89,
+                                mood="surprised",
+                                icon="stock",
+                                oled_title=f"{short_sym} <={target:.0f}",
+                                oled_subtitle=f"NOW {price:.1f} BUY ZONE",
+                                web_title=f"{short_sym} CROSSED INTO CEILING (<= Rs {target:.0f})",
+                                web_detail=f"Dropped from {prev_close:.2f} to {price:.2f} (within long-term ceiling {target:.0f}).",
+                                ttl_seconds=20,
+                                now_ts=ts,
+                            )
+                            if emitted:
+                                alerts_emitted += 1
+
                 quotes.append({
                     "symbol": sym,
                     "short": short_sym,
@@ -165,6 +347,7 @@ async def run_stock_alerts(
                     "base_diff": round(base_diff, 2) if base_diff is not None else None,
                     "base_pct": round(base_pct, 2) if base_pct is not None else None,
                     "rsi": round(rsi, 1) if rsi is not None else None,
+                    "entry_tag": sym_tag,
                 })
 
                 if not market_open:
@@ -233,10 +416,10 @@ async def run_stock_alerts(
                                 alerts_emitted += 1
 
         if quotes:
-            db.set_setting("stock_quotes", {"quotes": quotes, "updated_at": ts}, now_ts=ts)
+            db.set_setting("stock_quotes", {"quotes": quotes, "entries": entry_statuses, "updated_at": ts}, now_ts=ts)
         status = "ok" if market_open else "market_closed"
         db.record_job_run("stock_signals", status, None if market_open else "Market closed", ts + 300, ts)
-        return {"status": status, "alerts": alerts_emitted, "quotes": quotes}
+        return {"status": status, "alerts": alerts_emitted, "quotes": quotes, "entries": entry_statuses}
     except Exception as exc:
         db.record_job_run("stock_signals", "error", str(exc), ts + 300, ts)
         return {"status": "error", "error": str(exc)}
