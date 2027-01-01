@@ -13,5 +13,6 @@ def _stub_startup_live_fetches():
     with (
         patch("backend.scheduler.run_weather_alerts", new=AsyncMock(return_value={"status": "skipped", "alerts": 0})),
         patch("backend.scheduler.run_stock_alerts", new=AsyncMock(return_value={"status": "skipped", "alerts": 0})),
+        patch("backend.scheduler.run_daily_briefing", new=AsyncMock(return_value={"status": "skipped"})),
     ):
         yield

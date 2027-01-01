@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -12,6 +13,50 @@ from backend.calendar_sync import sync_calendar_events
 from backend.config import Settings
 from backend.db import Database
 from backend.gmail_service import scan_sent_followups, sync_gmail_triage
+from backend.llm import generate_bedside_brief
+
+
+async def run_daily_briefing(
+    db: Database, settings: Settings, slot: str = "auto", now_ts: int | None = None
+) -> dict:
+    ts = now_ts or int(time.time())
+    tz = ZoneInfo(settings.timezone)
+    dt = datetime.fromtimestamp(ts, tz=tz)
+    date_str = dt.strftime("%Y-%m-%d")
+    if slot == "auto":
+        slot = "morning" if 7 <= dt.hour < 12 else ("evening" if 20 <= dt.hour <= 23 else "check")
+
+    dedupe = f"brief:{slot}:{date_str}"
+    is_new = db.mark_event_processed(dedupe, "brief", dedupe, {"slot": slot}, ttl_seconds=18 * 3600, now_ts=ts)
+    if not is_new:
+        return {"status": "deduped", "slot": slot}
+
+    brief = await generate_bedside_brief(
+        weather=db.get_setting("latest_weather"),
+        next_event=db.get_next_calendar_event(ts),
+        mail_items=db.list_mail_items(limit=6),
+        tasks=db.list_captured_items(limit=10),
+        ai_stocks=(db.get_setting("stock_quotes") or {}).get("ai_digest"),
+        settings=settings,
+    )
+    brief["updated_at"] = ts
+    brief["slot"] = slot
+    db.set_setting("bedside_brief", brief, ts)
+    if slot in ("morning", "evening"):
+        db.enqueue_alert(
+            dedupe_key=dedupe,
+            kind="brief",
+            priority=82,
+            mode="msg",
+            mood="happy",
+            icon="msg",
+            title=brief["oled_title"],
+            subtitle=brief["oled_subtitle"],
+            ttl_seconds=25,
+            now_ts=ts,
+        )
+    db.record_job_run("daily_briefing", "ok", slot, ts + 3600, ts)
+    return {"status": "ok", "slot": slot, "brief": brief}
 
 
 def create_scheduler(db: Database, settings: Settings) -> AsyncIOScheduler:
@@ -40,6 +85,12 @@ def create_scheduler(db: Database, settings: Settings) -> AsyncIOScheduler:
     async def weather_job() -> None:
         await run_weather_alerts(db, settings)
 
+    async def morning_brief_job() -> None:
+        await run_daily_briefing(db, settings, slot="morning")
+
+    async def evening_brief_job() -> None:
+        await run_daily_briefing(db, settings, slot="evening")
+
     async def cleanup_job() -> None:
         now_ts = int(time.time())
         db.prune_expired(now_ts)
@@ -55,6 +106,8 @@ def create_scheduler(db: Database, settings: Settings) -> AsyncIOScheduler:
         replace_existing=True,
     )
     scheduler.add_job(followup_job, "cron", hour=9, minute=0, id="followup_scan", replace_existing=True)
+    scheduler.add_job(morning_brief_job, "cron", hour=8, minute=0, id="morning_brief", replace_existing=True)
+    scheduler.add_job(evening_brief_job, "cron", hour=21, minute=30, id="evening_brief", replace_existing=True)
     scheduler.add_job(stock_job, "interval", minutes=5, id="stock_signals", replace_existing=True)
     scheduler.add_job(traffic_job, "interval", minutes=2, id="traffic_alerts", replace_existing=True)
     scheduler.add_job(weather_job, "interval", minutes=15, id="weather_alerts", replace_existing=True)
@@ -93,3 +146,8 @@ async def hydrate_and_recover(db: Database, settings: Settings) -> None:
     last_stock = db.get_job_last_run("stock_signals")
     if last_stock is None or (now_ts - last_stock) >= 300:
         await run_stock_alerts(db, settings, now_ts=now_ts)
+
+    # Catch up Morning (08:00-11:59) or Bedside Evening (21:00-23:30) briefing if missed during spin-down
+    local_hour = datetime.fromtimestamp(now_ts, tz=ZoneInfo(settings.timezone)).hour
+    if 8 <= local_hour <= 11 or 21 <= local_hour <= 23:
+        await run_daily_briefing(db, settings, slot="auto", now_ts=now_ts)
