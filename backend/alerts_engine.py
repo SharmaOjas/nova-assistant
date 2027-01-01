@@ -419,7 +419,7 @@ async def run_stock_alerts(
         if quotes:
             prev_store = db.get_setting("stock_quotes") or {}
             prev_ai = prev_store.get("ai_digest") if isinstance(prev_store, dict) else None
-            ai_stale = not isinstance(prev_ai, dict) or (ts - int(prev_store.get("ai_updated_at", 0))) > 1800 or len(prev_ai.get("tags", {})) != len(quotes)
+            ai_stale = not isinstance(prev_ai, dict) or (ts - int(prev_store.get("ai_updated_at", 0))) > 300 or len(prev_ai.get("tags", {})) != len(quotes)
             if ai_stale:
                 ai_digest = await summarize_stocks_with_ai(quotes, entry_statuses, baseline_date, settings)
                 ai_ts = ts

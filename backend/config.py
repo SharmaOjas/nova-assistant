@@ -52,7 +52,7 @@ class Settings(BaseSettings):
 
     @property
     def effective_llm_key(self) -> str:
-        return self.llm_api_key or self.groq_api_key or self.gemini_api_key
+        return (self.llm_api_key or self.groq_api_key or self.gemini_api_key).strip()
 
     @property
     def effective_llm_provider(self) -> str:

@@ -114,7 +114,8 @@ async def _chat_json(system: str, user: str, settings: Settings) -> dict[str, An
                 },
             )
             res.raise_for_status()
-            text = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+            text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
             return json.loads(text)
 
         res = await client.post(
@@ -131,7 +132,8 @@ async def _chat_json(system: str, user: str, settings: Settings) -> dict[str, An
             },
         )
         res.raise_for_status()
-        content = res.json()["choices"][0]["message"]["content"]
+        content = res.json()["choices"][0]["message"]["content"].strip()
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
         return json.loads(content)
 
 

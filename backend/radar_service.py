@@ -192,11 +192,12 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
     try:
         headers = {"User-Agent": "NovaAssistant/1.0"}
         async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
-            # 1. OpenSky (best India feeder coverage)
+            # 1. OpenSky (best low-alt coverage, short 4s timeout in case cloud IP throttled)
             try:
-                d_lat, d_lon = 0.25, 0.30
+                d_lat, d_lon = 0.30, 0.35
                 res = await client.get(
                     "https://opensky-network.org/api/states/all",
+                    timeout=4.0,
                     params={
                         "lamin": round(lat - d_lat, 3),
                         "lomin": round(lon - d_lon, 3),
@@ -226,10 +227,10 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
             except Exception:
                 pass
 
-            # 2. Fall back to adsb.fi
+            # 2. Fall back to adsb.fi (dist=70nm catches Mumbai arrivals/departures cleanly)
             if not planes:
                 try:
-                    res = await client.get(f"https://opendata.adsb.fi/api/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/35")
+                    res = await client.get(f"https://opendata.adsb.fi/api/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/70")
                     if res.status_code == 200:
                         for a in res.json().get("aircraft", []):
                             alt = a.get("alt_baro")
@@ -256,7 +257,7 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
 
             # 3. Fall back to adsb.lol
             if not planes:
-                res = await client.get(f"https://api.adsb.lol/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/40")
+                res = await client.get(f"https://api.adsb.lol/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/80")
                 if res.status_code == 200:
                     for a in res.json().get("ac", []):
                         alt = a.get("alt_baro")
