@@ -264,14 +264,31 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
         assert q["base_diff"] == 17.4
         assert q["base_pct"] == 1.08
 
-    # Verify OLED Stocks screen renders compact 21-char lines with Dec 29 baseline comparison
+    # Verify OLED Stocks screen renders plain-English AI summary within 21 chars
     db.set_setting("screen_override", {"screen": "stocks", "expires_at": market_ts + 300}, now_ts=market_ts)
     disp = compute_display_state(db, settings, now_ts=market_ts)
     assert disp["mode"] == "stocks"
     assert disp["icon"] == "stock"
     assert len(disp["title"]) <= OLED_MAX_CHARS
     assert len(disp["subtitle"]) <= OLED_MAX_CHARS
-    assert "D29:" in disp["subtitle"]
+
+    # Verify CSMIA crossed-runway radar projection (NO altitude digits, human aircraft type)
+    from backend.radar_service import _build_oled_map, human_aircraft
+    assert human_aircraft("B738") == "B737"
+    assert human_aircraft("A20N") == "A320"
+    sample_planes = [{
+        "call": "AIC642", "lat": 19.092, "lon": 72.95, "hdg": 270,
+        "type_label": "B737", "vert": "DESCENDING", "hint": "APPROACH FROM E",
+    }]
+    rmap = _build_oled_map(settings.home_lat, settings.home_lon, sample_planes)
+    assert len(rmap["home"]) == 2 and len(rmap["planes"]) == 1
+    db.set_setting("latest_radar", {"source": "opensky", "planes": sample_planes, "map": rmap, "updated_at": market_ts}, now_ts=market_ts)
+    db.set_setting("screen_override", {"screen": "radar", "expires_at": market_ts + 300}, now_ts=market_ts)
+    rdisp = compute_display_state(db, settings, now_ts=market_ts)
+    assert rdisp["mode"] == "radar"
+    assert rdisp["icon"].startswith("rmap:")
+    assert "B737" in rdisp["title"] and "FT" not in rdisp["title"]
+    assert "APPROACH" in rdisp["subtitle"]
 
     # Verify PDF entry rules trigger deduplicated OLED alert (breakout >= entry AND LT ceiling cross)
     db.set_setting("stock_entry_rules", [

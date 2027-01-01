@@ -11,6 +11,7 @@ import httpx
 
 from backend.config import Settings
 from backend.db import Database
+from backend.llm import summarize_stocks_with_ai
 from backend.state_machine import clean_oled_text
 
 
@@ -416,7 +417,20 @@ async def run_stock_alerts(
                                 alerts_emitted += 1
 
         if quotes:
-            db.set_setting("stock_quotes", {"quotes": quotes, "entries": entry_statuses, "updated_at": ts}, now_ts=ts)
+            prev_store = db.get_setting("stock_quotes") or {}
+            prev_ai = prev_store.get("ai_digest") if isinstance(prev_store, dict) else None
+            ai_stale = not isinstance(prev_ai, dict) or (ts - int(prev_store.get("ai_updated_at", 0))) > 1800 or len(prev_ai.get("tags", {})) != len(quotes)
+            if ai_stale:
+                ai_digest = await summarize_stocks_with_ai(quotes, entry_statuses, baseline_date, settings)
+                ai_ts = ts
+            else:
+                ai_digest = prev_ai
+                ai_ts = int(prev_store.get("ai_updated_at", ts))
+            db.set_setting(
+                "stock_quotes",
+                {"quotes": quotes, "entries": entry_statuses, "ai_digest": ai_digest, "ai_updated_at": ai_ts, "updated_at": ts},
+                now_ts=ts,
+            )
         status = "ok" if market_open else "market_closed"
         db.record_job_run("stock_signals", status, None if market_open else "Market closed", ts + 300, ts)
         return {"status": status, "alerts": alerts_emitted, "quotes": quotes, "entries": entry_statuses}

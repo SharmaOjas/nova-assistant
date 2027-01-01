@@ -27,6 +27,7 @@ from backend.capture_service import handle_capture
 from backend.config import Settings, get_settings
 from backend.db import Database
 from backend.gmail_service import scan_sent_followups, sync_gmail_triage
+from backend.llm import generate_bedside_brief
 from backend.radar_service import fetch_nearby_flights
 from backend.scheduler import create_scheduler, hydrate_and_recover
 from backend.state_machine import (
@@ -262,8 +263,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "captured_items": db.list_captured_items(limit=20),
             "signals": db.list_signals(limit=12),
             "stock_quotes": (db.get_setting("stock_quotes") or {}).get("quotes", []),
+            "stock_ai": (db.get_setting("stock_quotes") or {}).get("ai_digest"),
             "entry_triggers": (db.get_setting("stock_quotes") or {}).get("entries", []),
             "stock_rules": get_stock_entry_rules(db),
+            "bedside_brief": db.get_setting("bedside_brief"),
             "weather": db.get_setting("latest_weather"),
             "radar": db.get_setting("latest_radar"),
             "capabilities": {
@@ -426,6 +429,26 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     async def refresh_radar() -> dict[str, Any]:
         radar = await fetch_nearby_flights(db, settings, force=True)
         return {"radar": radar, "display": compute_display_state(db, settings)}
+
+    @app.post("/api/brief", dependencies=[Depends(require_nova_key)])
+    async def refresh_bedside_brief() -> dict[str, Any]:
+        now_ts = int(time.time())
+        brief = await generate_bedside_brief(
+            weather=db.get_setting("latest_weather"),
+            next_event=db.get_next_calendar_event(now_ts),
+            mail_items=db.list_mail_items(limit=6),
+            tasks=db.list_captured_items(limit=10),
+            ai_stocks=(db.get_setting("stock_quotes") or {}).get("ai_digest"),
+            settings=settings,
+        )
+        brief["updated_at"] = now_ts
+        db.set_setting("bedside_brief", brief, now_ts)
+        db.set_setting(
+            "screen_override",
+            {"screen": "msg", "title": brief["oled_title"], "subtitle": brief["oled_subtitle"], "expires_at": now_ts + 90},
+            now_ts,
+        )
+        return {"brief": brief, "display": compute_display_state(db, settings, now_ts)}
 
     @app.post("/api/stocks/rules", dependencies=[Depends(require_nova_key)])
     async def add_stock_rule(body: StockRuleRequest) -> dict[str, Any]:

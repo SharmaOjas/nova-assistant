@@ -316,3 +316,156 @@ async def parse_capture_with_tools(
         return _heuristic_capture(text, timezone)
 
     return _heuristic_capture(text, timezone)
+
+
+def _rule_stock_status(q: dict[str, Any], ents: list[dict[str, Any]]) -> str:
+    tag = str(q.get("entry_tag") or "")
+    bpct = q.get("base_pct")
+    pct = float(q.get("pct", 0))
+    if tag.startswith("HIT"):
+        return "Entry triggered"
+    for e in ents:
+        if e.get("symbol") == q.get("symbol") and e.get("status") == "IN_ZONE":
+            return "Price dipped, buy zone"
+    if bpct is not None:
+        bf = float(bpct)
+        if bf >= 2.0:
+            return "Moving higher since 29 Dec"
+        if bf >= 0.4:
+            return "Slightly up since 29 Dec"
+        if bf <= -2.0:
+            return "Cooled down since 29 Dec"
+        if bf <= -0.4:
+            return "Slightly down since 29 Dec"
+    if abs(pct) < 0.4:
+        return "Price stable / flat"
+    return "Small move, hold steady"
+
+
+async def summarize_stocks_with_ai(
+    quotes: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    baseline_date: str,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Summarize portfolio movements in plain English without overwhelming with numbers."""
+    tags: dict[str, str] = {q["short"]: _rule_stock_status(q, entries) for q in quotes}
+    triggered = [e["short"] for e in entries if e.get("status") in ("TRIGGERED", "TARGET_2R")]
+    in_zone = [e["short"] for e in entries if e.get("status") == "IN_ZONE"]
+    rising = [q["short"] for q in quotes if (q.get("base_pct") or 0) >= 0.5]
+    flat = [q["short"] for q in quotes if abs(q.get("base_pct") or 0) < 0.5]
+    dipped = [q["short"] for q in quotes if (q.get("base_pct") or 0) <= -0.5]
+
+    fallback_verdict = (
+        f"Since {baseline_date}: "
+        + (f"{', '.join(triggered)} crossed buy entry. " if triggered else "no new breakout triggered today. ")
+        + (f"{', '.join(rising[:3])} moved up smoothly; " if rising else "")
+        + (f"{', '.join(flat[:3])} stayed mostly stable; " if flat else "")
+        + (f"{', '.join(dipped[:3])} eased lower." if dipped else "")
+        + (f" In long-term value zone: {', '.join(in_zone)}." if in_zone else "")
+    ).strip()
+
+    oled_head = clean_oled_text(
+        f"{len(triggered)} BUY HIT" if triggered else ("MKT UP VS 29D" if len(rising) > len(dipped) else "MKT STEADY")
+    )
+    oled_sub = clean_oled_text(
+        f"{triggered[0]} · {len(in_zone)} IN ZONE" if triggered else f"{len(in_zone)} IN BUY ZONE"
+    )
+
+    if not settings.effective_llm_key or not quotes:
+        return {
+            "oled_headline": oled_head,
+            "oled_sub": oled_sub,
+            "verdict": fallback_verdict,
+            "tags": tags,
+        }
+
+    compact_rows = [
+        {
+            "stock": q["short"],
+            "day_dir": "up" if q["pct"] > 0.3 else ("down" if q["pct"] < -0.3 else "flat"),
+            "since_29dec": (
+                "up" if (q.get("base_pct") or 0) > 0.4 else ("down" if (q.get("base_pct") or 0) < -0.4 else "stable")
+            ),
+            "entry": next((e["status"] for e in entries if e.get("symbol") == q["symbol"]), "WATCH"),
+        }
+        for q in quotes
+    ]
+    system = (
+        "You are Nova, a calm personal bedside companion summarizing NSE stocks in plain words.\n"
+        "NEVER dump raw prices, percentages, or decimal tables — the user hates memorizing numbers.\n"
+        "Instead explain in plain words: which prices stayed flat/stable, which grew steadily, which cooled off into buy zone, and if any entry triggered.\n"
+        "Return exact JSON:\n"
+        "- oled_headline: <=21 ASCII chars uppercase, e.g. 'KSB HIT · STEADY DAY'\n"
+        "- oled_sub: <=21 ASCII chars uppercase, e.g. '3 IN VALUE ZONE'\n"
+        "- verdict: 2-3 clear human sentences summarizing what changed vs 29 Dec with zero raw decimals\n"
+        "- tags: object mapping ticker symbol (e.g. 'HDFCBANK') to a crisp 3-5 word phrase like 'Cooled off, buy zone' or 'Price stable, wait'"
+    )
+    try:
+        raw = await _chat_json(system, json.dumps(compact_rows), settings)
+        ai_tags = dict(tags)
+        if isinstance(raw.get("tags"), dict):
+            for k, v in raw["tags"].items():
+                if k in ai_tags and isinstance(v, str) and v.strip():
+                    ai_tags[k] = v.strip()[:42]
+        return {
+            "oled_headline": clean_oled_text(str(raw.get("oled_headline") or oled_head)),
+            "oled_sub": clean_oled_text(str(raw.get("oled_sub") or oled_sub)),
+            "verdict": str(raw.get("verdict") or fallback_verdict).strip()[:500],
+            "tags": ai_tags,
+        }
+    except Exception:
+        return {
+            "oled_headline": oled_head,
+            "oled_sub": oled_sub,
+            "verdict": fallback_verdict,
+            "tags": tags,
+        }
+
+
+async def generate_bedside_brief(
+    weather: dict[str, Any] | None,
+    next_event: dict[str, Any] | None,
+    mail_items: list[dict[str, Any]],
+    tasks: list[dict[str, Any]],
+    ai_stocks: dict[str, Any] | None,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Build a short warm bedside/daily check-in note from all active signals."""
+    open_tasks = [t["title"] for t in tasks if t.get("status") == "open"][:3]
+    w_txt = f"{weather.get('temp_c')}C {weather.get('condition')}" if isinstance(weather, dict) and weather.get("temp_c") is not None else "Clear"
+    stock_line = (ai_stocks or {}).get("oled_headline") or "Markets quiet"
+    fallback_msg = (
+        f"Outside: {w_txt}. "
+        + (f"Next up: {next_event['title']}. " if next_event else "Calendar is open. ")
+        + (f"Pending: {', '.join(open_tasks)}. " if open_tasks else "No pending tasks. ")
+        + (f"Stocks: {stock_line}." if ai_stocks else "")
+    ).strip()
+
+    oled_t = clean_oled_text(f"{w_txt.upper()}" if len(w_txt) <= 21 else "BEDSIDE BRIEF")
+    oled_s = clean_oled_text(f"{len(open_tasks)} TASK · {stock_line}" if open_tasks else stock_line)
+
+    if not settings.effective_llm_key:
+        return {"summary": fallback_msg, "oled_title": oled_t, "oled_subtitle": oled_s}
+
+    context = {
+        "weather": weather,
+        "next_event": next_event["title"] if next_event else None,
+        "unread_mail_subjects": [m["subject"] for m in mail_items[:3]],
+        "open_tasks": open_tasks,
+        "stock_summary": (ai_stocks or {}).get("verdict"),
+    }
+    system = (
+        "You are Nova, a warm bedside & desk companion.\n"
+        "Give a calm 2-sentence daily brief combining weather, open tasks, inbox, and market mood (no raw number dumps).\n"
+        "Return JSON with exact keys: summary (2 sentences), oled_title (<=21 ASCII chars uppercase), oled_subtitle (<=21 ASCII chars uppercase)."
+    )
+    try:
+        raw = await _chat_json(system, json.dumps(context, default=str), settings)
+        return {
+            "summary": str(raw.get("summary") or fallback_msg).strip()[:360],
+            "oled_title": clean_oled_text(str(raw.get("oled_title") or oled_t)),
+            "oled_subtitle": clean_oled_text(str(raw.get("oled_subtitle") or oled_s)),
+        }
+    except Exception:
+        return {"summary": fallback_msg, "oled_title": oled_t, "oled_subtitle": oled_s}

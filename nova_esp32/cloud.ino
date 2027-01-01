@@ -285,30 +285,70 @@ void drawMicroCard(const CloudDisplay& d) {
     return;
   }
 
-  // 3. Stocks: ticker top, big price mid, baseline/entry bottom
+  // 3. Stocks: plain-English AI headline or ticker insight (minimal number overload)
   if (strcmp(d.mode, "stocks") == 0 && d.title[0]) {
-    char tBuf[24];
-    strlcpy(tBuf, d.title, sizeof(tBuf));
-    // Expected format: "SYM PRICE +0.0%"
-    char* p1 = strchr(tBuf, ' ');
-    char* p2 = p1 ? strchr(p1 + 1, ' ') : nullptr;
-    if (p1 && p2) {
-      *p1 = '\0';
-      *p2 = '\0';
-      const char* sym = tBuf;
-      const char* px = p1 + 1;
-      const char* pct = p2 + 1;
+    oled.setTextColor(W);
+    int len = strlen(d.title);
+    if (len <= 10) {
+      centerText(d.title, 14, 2);
+    } else {
+      drawCloudIcon("stock", 64 + ox, 14 + oy);
+      centerText(d.title, 28, 1);
+    }
+    oled.drawFastHLine(10 + ox, 40 + oy, 108, W);
+    if (d.subtitle[0]) centerText(d.subtitle, 48, 1);
+    return;
+  }
+
+  // 4. Radar: CSMIA crossed runways (09/27 & 14/32) + Home + approaching aircraft vectors
+  if (strcmp(d.mode, "radar") == 0 && strncmp(d.icon, "rmap:", 5) == 0) {
+    int hx = 58, hy = 12, r9x = 54, r9y = 28, r27x = 70, r27y = 28, r14x = 60, r14y = 24, r32x = 68, r32y = 32;
+    if (sscanf(d.icon + 5, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+               &hx, &hy, &r9x, &r9y, &r27x, &r27y, &r14x, &r14y, &r32x, &r32y) >= 10) {
+      // Extended final-approach dotted lines along RWY 09/27
+      int dx = r27x - r9x, dy = r27y - r9y;
+      for (int s = 1; s <= 5; s++) {
+        oled.drawPixel(r9x - dx * s + ox, r9y - dy * s + oy, W);
+        oled.drawPixel(r27x + dx * s + ox, r27y + dy * s + oy, W);
+      }
+      // Crossed Mumbai runways (bold 2px lines)
+      oled.drawLine(r9x + ox, r9y + oy, r27x + ox, r27y + oy, W);
+      oled.drawLine(r9x + ox, r9y + 1 + oy, r27x + ox, r27y + 1 + oy, W);
+      oled.drawLine(r14x + ox, r14y + oy, r32x + ox, r32y + oy, W);
+      oled.drawLine(r14x + 1 + ox, r14y + oy, r32x + 1 + ox, r32y + oy, W);
+
+      // Home marker (tiny house square + blinking pixel)
+      oled.drawRect(hx - 2 + ox, hy - 2 + oy, 5, 5, W);
+      if ((millis() / 450) % 2) oled.drawPixel(hx + ox, hy + oy, W);
+
+      // Parse live aircraft blips after '|'
+      const char* bar = strchr(d.icon, '|');
+      if (bar && *(bar + 1)) {
+        const char* cur = bar + 1;
+        int idxP = 0;
+        while (cur && *cur && idxP < 4) {
+          int px = 0, py = 0, hdg = 0;
+          if (sscanf(cur, "%d,%d,%d", &px, &py, &hdg) >= 2) {
+            float rad = hdg * 3.1415926f / 180.0f;
+            int nx = (int)roundf(sinf(rad) * 5.0f);
+            int ny = (int)roundf(-cosf(rad) * 5.0f);
+            if (idxP == 0) {
+              oled.fillCircle(px + ox, py + oy, 2, W);
+              if ((millis() / 350) % 2) oled.drawCircle(px + ox, py + oy, 4, W);
+            } else {
+              oled.fillCircle(px + ox, py + oy, 1, W);
+            }
+            oled.drawLine(px + ox, py + oy, px + nx + ox, py + ny + oy, W);
+            idxP++;
+          }
+          cur = strchr(cur, ';');
+          if (cur) cur++;
+        }
+      }
+      oled.drawFastHLine(0, 46, 128, W);
       oled.setTextColor(W);
-      oled.setTextSize(1);
-      oled.setCursor(6 + ox, 4 + oy);
-      oled.print(sym);
-      int pw = strlen(pct) * 6;
-      oled.setCursor(122 - pw + ox, 4 + oy);
-      oled.print(pct);
-      oled.drawFastHLine(6 + ox, 14 + oy, 116, W);
-      centerText(px, 20, 2);
-      oled.drawFastHLine(6 + ox, 41 + oy, 116, W);
-      if (d.subtitle[0]) centerText(d.subtitle, 49, 1);
+      if (d.title[0]) centerText(d.title, 48, 1);
+      if (d.subtitle[0]) centerText(d.subtitle, 56, 1);
       return;
     }
   }

@@ -152,11 +152,20 @@
       </div>
       <div class="oled-box">
         <div class="oled-kicker" id="oledKicker">EYES</div>
+        <div id="oledSvgWrap" style="display:none;margin:4px 0 6px"></div>
         <div class="oled-main" id="oledTitle">Happy</div>
         <div class="oled-sub" id="oledSub">Desk Companion Ready</div>
       </div>
       <button class="primary" id="nextPageBtn" style="width:100%;margin-bottom:8px">Next Screen on Nova &rsaquo;</button>
       <div class="grid4" id="screenBar"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <span>Daily Companion Brief</span>
+        <span><button class="sm" id="briefBtn">Refresh</button></span>
+      </div>
+      <div id="briefBox" class="muted">Tap Refresh for AI summary of weather, tasks, mail &amp; stocks.</div>
     </div>
 
     <div class="card">
@@ -213,9 +222,10 @@
 
     <div class="card" id="radarCard" style="display:none">
       <div class="card-hd">
-        <span>Flights Nearby</span>
+        <span>Mumbai Airport Sky</span>
         <button class="sm" id="refreshRadar">Scan</button>
       </div>
+      <div id="radarSvgBox" style="margin-bottom:8px"></div>
       <div id="radarBox" class="muted">Scanning sky...</div>
     </div>
 
@@ -242,27 +252,30 @@
   <section class="view" id="view-stocks">
     <div class="card">
       <div class="card-hd">
-        <span>Action &amp; Entry Alerts</span>
+        <span>AI Market Takeaway</span>
         <span>
-          <button class="sm" id="runSignals">Refresh Prices</button>
+          <button class="sm" id="runSignals">Refresh AI</button>
           <button class="sm" id="clearSignals">Clear Alerts</button>
         </span>
       </div>
-      <div id="entrySummaryBox" class="muted">Loading triggers...</div>
+      <div id="aiVerdictBox" style="font-size:15px;line-height:1.5;margin-bottom:10px">Loading AI summary...</div>
+      <div id="entrySummaryBox" class="muted"></div>
       <div id="signalBox" class="mt8"></div>
     </div>
 
     <div class="card">
       <div class="card-hd">
-        <span>Stock Tracker</span>
-        <span id="baseLabel" class="muted">vs 29 Dec</span>
+        <span>Stock Watchlist</span>
+        <span>
+          <button class="sm" id="toggleNumbersBtn">Show Numbers</button>
+        </span>
       </div>
       <div class="seg" id="stockFilterBar">
         <button class="on" data-tab="core">Core</button>
         <button data-tab="jan">Jan Setups</button>
         <button data-tab="all">All Triggers</button>
       </div>
-      <div id="quotesBox" class="muted">Tap Refresh Prices to load quotes</div>
+      <div id="quotesBox" class="muted">Tap Refresh AI to load watchlist</div>
       <div id="entriesBox" class="mt8"></div>
       <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
         <div class="muted" style="margin-bottom:6px">Add Custom Entry Alert</div>
@@ -344,7 +357,7 @@
     const SCREENS = [['auto','Eyes'],['clock','Clock'],['weather','Weather'],['stocks','Stocks'],['focus','Focus'],['mail','Mail'],['plan','Plan'],['radar','Radar']];
     const CORE_SET = new Set(['HDFCBANK','ICICIBAN','POWERGRI','INFY','ITC','RELIANCE','TCS','SUNPHARM','BEL','JSWSTEEL','NTPCGREE']);
     let fmin = 25, S = null, syncedAt = 0, loaded = false, inflight = false, stkTab = 'core';
-    let showRadarForce = false, showCalForce = false;
+    let showRadarForce = false, showCalForce = false, showRawNumbers = false;
 
     const getKey = () => localStorage.getItem('nova_api_key') || '';
     const hdrs = () => ({ 'Content-Type': 'application/json', 'X-Nova-Key': getKey() });
@@ -476,6 +489,8 @@
     $('runSignals').onclick = () => api('/api/signals/run', { method: 'POST' }).then(refresh);
     $('clearSignals').onclick = () => api('/api/signals/clear', { method: 'POST' }).then(refresh);
     $('refreshRadar').onclick = () => api('/api/radar/refresh', { method: 'POST' }).then(refresh);
+    $('briefBtn').onclick = () => { $('briefBtn').disabled = true; api('/api/brief', { method: 'POST' }).then(r => { if (r.display) paintDisplay(r.display); refresh(); }).finally(() => { $('briefBtn').disabled = false; }); };
+    $('toggleNumbersBtn').onclick = () => { showRawNumbers = !showRawNumbers; $('toggleNumbersBtn').textContent = showRawNumbers ? 'Simple Words' : 'Show Numbers'; if (S) renderStocks(S); };
     $('toggleRadarCard').onclick = () => { showRadarForce = !showRadarForce; if (S) render(S); };
     $('toggleCalCard').onclick = () => { showCalForce = !showCalForce; if (S) render(S); };
 
@@ -506,9 +521,49 @@
       })
     }).then(() => { $('saveSet').textContent = 'Saved'; setTimeout(() => $('saveSet').textContent = 'Save Preferences', 1500); refresh(); });
 
+    function renderRadarSvg(map) {
+      if (!map || !map.home || !map.rwy09) return '';
+      const [hx, hy] = map.home;
+      const [r9x, r9y] = map.rwy09, [r27x, r27y] = map.rwy27;
+      const [r14x, r14y] = map.rwy14, [r32x, r32y] = map.rwy32;
+      const sx = 256 / 128, sy = 96 / 46;
+      const P = (x, y) => [Math.round(x * sx), Math.round(y * sy)];
+      const [Hx, Hy] = P(hx, hy);
+      const [R9x, R9y] = P(r9x, r9y), [R27x, R27y] = P(r27x, r27y);
+      const [R14x, R14y] = P(r14x, r14y), [R32x, R32y] = P(r32x, r32y);
+      const dx = R27x - R9x, dy = R27y - R9y;
+      const pls = (map.planes || []).map((p, i) => {
+        const [px, py] = P(p.x, p.y);
+        const rad = (p.hdg || 0) * Math.PI / 180;
+        const nx = px + Math.round(Math.sin(rad) * 10);
+        const ny = py - Math.round(Math.cos(rad) * 10);
+        const col = i === 0 ? '#5eead4' : '#f59e0b';
+        return `<line x1="${px}" y1="${py}" x2="${nx}" y2="${ny}" stroke="${col}" stroke-width="2"/>
+                <circle cx="${px}" cy="${py}" r="${i === 0 ? 4 : 3}" fill="${col}"/>
+                <text x="${Math.min(210, px + 6)}" y="${Math.max(12, py - 4)}" fill="${col}" font-size="9" font-family="sans-serif">${esc(p.call)} ${esc(p.type || '')}</text>`;
+      }).join('');
+      return `<svg viewBox="0 0 256 98" style="width:100%;max-height:132px;background:#040609;border:1px solid #222836;border-radius:10px;display:block">
+        <line x1="${R9x - dx * 4}" y1="${R9y - dy * 4}" x2="${R27x + dx * 4}" y2="${R27y + dy * 4}" stroke="#273244" stroke-dasharray="3 3" stroke-width="1"/>
+        <line x1="${R9x}" y1="${R9y}" x2="${R27x}" y2="${R27y}" stroke="#e2e8f0" stroke-width="3" stroke-linecap="round"/>
+        <line x1="${R14x}" y1="${R14y}" x2="${R32x}" y2="${R32y}" stroke="#cbd5e1" stroke-width="2.5" stroke-linecap="round"/>
+        <text x="${R27x + 4}" y="${R27y + 3}" fill="#64748b" font-size="8" font-family="sans-serif">BOM</text>
+        <rect x="${Hx - 4}" y="${Hy - 4}" width="8" height="8" rx="1.5" fill="#040609" stroke="#5eead4" stroke-width="1.5"/>
+        <circle cx="${Hx}" cy="${Hy}" r="1.5" fill="#5eead4"/>
+        <text x="${Hx + 7}" y="${Hy + 3}" fill="#5eead4" font-size="8" font-family="sans-serif">HOME</text>
+        ${pls}
+      </svg>`;
+    }
+
     function paintDisplay(d) {
-      const modeNames = { eyes:'Nova Eyes', clock:'Desk Clock', weather:'Local Weather', stocks:'Stock Watchlist', focus:'Focus Timer', mail:'Inbox Summary', plan:'Next Event', radar:'Flight Radar', msg:'Note on Desk', alert:'Live Alert' };
+      const modeNames = { eyes:'Nova Eyes', clock:'Desk Clock', weather:'Local Weather', stocks:'AI Stock Digest', focus:'Focus Timer', mail:'Inbox Summary', plan:'Next Event', radar:'Mumbai Sky Radar', msg:'Note on Desk', alert:'Live Alert' };
       $('oledKicker').textContent = modeNames[d.mode] || d.mode;
+      const svgWrap = $('oledSvgWrap');
+      if (d.mode === 'radar' && S && S.radar && S.radar.map) {
+        svgWrap.innerHTML = renderRadarSvg(S.radar.map);
+        svgWrap.style.display = '';
+      } else {
+        svgWrap.style.display = 'none';
+      }
       $('oledTitle').textContent = d.title || (d.mood ? d.mood.charAt(0).toUpperCase() + d.mood.slice(1) + ' Eyes' : 'Ready');
       $('oledSub').textContent = d.subtitle || (d.mode === 'eyes' ? 'Showing animated eyes on OLED' : '');
     }
@@ -516,38 +571,57 @@
     function renderStocks(s) {
       const bDate = (s.settings && s.settings.stock_baseline_date) || '2026-12-29';
       const bShort = bDate.slice(5);
-      $('baseLabel').textContent = 'since ' + bDate;
       const fmtSign = n => (n >= 0 ? '+' : '') + Number(n).toFixed(2);
+      const ai = s.stock_ai || null;
+      const aiTags = (ai && ai.tags) || {};
+
+      $('aiVerdictBox').textContent = (ai && ai.verdict) ? ai.verdict : 'Tap Refresh AI to generate your plain-English market summary.';
 
       const ents = s.entry_triggers || [];
       const hits = ents.filter(e => e.status === 'TRIGGERED' || e.status === 'TARGET_2R');
       const zones = ents.filter(e => e.status === 'IN_ZONE');
       let sumHtml = '';
       if (hits.length) {
-        sumHtml += hits.map(e => `<div class="item"><div class="item-top"><span><span class="pill acc">ENTRY TRIGGERED</span> <b>${esc(e.short)}</b></span><b>&#8377;${e.price}</b></div><div class="muted mt8">Crossed &#8377;${e.entry}${e.stop ? ` &middot; SL &#8377;${e.stop} &middot; 2R &#8377;${e.t2}` : ''}</div></div>`).join('');
+        sumHtml += hits.map(e => `<div class="item"><div class="item-top"><span><span class="pill acc">ENTRY TRIGGERED</span> <b>${esc(e.short)}</b></span><span class="muted">${esc(e.plan.toUpperCase())}</span></div><div class="muted mt8">Moved above entry level ${e.stop ? `(Stop &#8377;${e.stop}, target &#8377;${e.t2})` : ''}</div></div>`).join('');
       }
       if (zones.length) {
-        sumHtml += `<div class="item"><span class="pill acc">WITHIN LT CEILING</span> <span style="margin-left:6px">${zones.map(z => `<b>${esc(z.short)}</b> (&#8377;${z.price} &le; ${z.entry})`).join(' &middot; ')}</span></div>`;
+        sumHtml += `<div class="item"><span class="pill acc">VALUE BUY ZONE</span> <span style="margin-left:6px">${zones.map(z => `<b>${esc(z.short)}</b>`).join(', ')} are below their long-term ceiling.</span></div>`;
       }
-      $('entrySummaryBox').innerHTML = sumHtml || '<div class="muted">No new entry triggers right now.</div>';
+      $('entrySummaryBox').innerHTML = sumHtml;
 
       const qs = s.stock_quotes || [];
       const filteredQs = stkTab === 'core' ? qs.filter(q => CORE_SET.has(q.short)) : (stkTab === 'jan' ? qs.filter(q => !CORE_SET.has(q.short) || q.short === 'JSWSTEEL' || q.short === 'NTPCGREE') : qs);
       if (stkTab !== 'all' && filteredQs.length) {
-        $('quotesBox').innerHTML = `<div class="stk-wrap"><table class="stk-tbl">
-          <thead><tr><th>Stock</th><th>${esc(bShort)}</th><th>Today</th><th>Day</th><th>vs ${esc(bShort)}</th></tr></thead>
-          <tbody>${filteredQs.map(q => {
-            const pCls = q.pct >= 0 ? 'up' : 'dn';
-            const bCls = (q.base_pct ?? 0) >= 0 ? 'up' : 'dn';
-            return `<tr>
-              <td><b>${esc(q.short)}</b><span class="stk-sub">RSI ${q.rsi ?? '-'}</span></td>
-              <td>${q.base_price != null ? q.base_price : '-'}</td>
-              <td><b>${q.price}</b></td>
-              <td class="${pCls}">${q.pct >= 0 ? '+' : ''}${q.pct}%<span class="stk-sub">${q.prev_diff != null ? fmtSign(q.prev_diff) : ''}</span></td>
-              <td class="${bCls}">${q.base_pct != null ? (q.base_pct >= 0 ? '+' : '') + q.base_pct + '%' : '-'}<span class="stk-sub">${q.base_diff != null ? fmtSign(q.base_diff) : ''}</span></td>
-            </tr>`;
-          }).join('')}</tbody>
-        </table></div>`;
+        if (!showRawNumbers) {
+          $('quotesBox').innerHTML = filteredQs.map(q => {
+            const bp = q.base_pct ?? q.pct;
+            const phrase = aiTags[q.short] || (Math.abs(bp) < 0.4 ? 'Price stable' : (bp > 0 ? 'Rising since 29 Dec' : 'Dipped since 29 Dec'));
+            const cls = q.entry_tag && q.entry_tag.startsWith('HIT') ? 'acc' : (q.entry_tag && q.entry_tag.startsWith('<=') ? 'acc' : (bp >= 0.4 ? 'acc' : (bp <= -1.0 ? 'warn' : '')));
+            const pillLbl = q.entry_tag && q.entry_tag.startsWith('HIT') ? 'Entry Hit' : (q.entry_tag && q.entry_tag.startsWith('<=') ? 'Buy Zone' : (bp >= 0.4 ? 'Up' : (bp <= -0.4 ? 'Down' : 'Flat')));
+            return `<div class="item">
+              <div class="item-top">
+                <b>${esc(q.short)}</b>
+                <span class="pill ${cls}">${pillLbl}</span>
+              </div>
+              <div class="muted" style="margin-top:3px">${esc(phrase)}</div>
+            </div>`;
+          }).join('');
+        } else {
+          $('quotesBox').innerHTML = `<div class="stk-wrap"><table class="stk-tbl">
+            <thead><tr><th>Stock</th><th>${esc(bShort)}</th><th>Today</th><th>Day</th><th>vs ${esc(bShort)}</th></tr></thead>
+            <tbody>${filteredQs.map(q => {
+              const pCls = q.pct >= 0 ? 'up' : 'dn';
+              const bCls = (q.base_pct ?? 0) >= 0 ? 'up' : 'dn';
+              return `<tr>
+                <td><b>${esc(q.short)}</b><span class="stk-sub">RSI ${q.rsi ?? '-'}</span></td>
+                <td>${q.base_price != null ? q.base_price : '-'}</td>
+                <td><b>${q.price}</b></td>
+                <td class="${pCls}">${q.pct >= 0 ? '+' : ''}${q.pct}%<span class="stk-sub">${q.prev_diff != null ? fmtSign(q.prev_diff) : ''}</span></td>
+                <td class="${bCls}">${q.base_pct != null ? (q.base_pct >= 0 ? '+' : '') + q.base_pct + '%' : '-'}<span class="stk-sub">${q.base_diff != null ? fmtSign(q.base_diff) : ''}</span></td>
+              </tr>`;
+            }).join('')}</tbody>
+          </table></div>`;
+        }
       } else {
         $('quotesBox').innerHTML = '';
       }
@@ -585,6 +659,10 @@
 
       paintDisplay(s.display);
       setActiveScreenBtn(s.screen_override || 'auto');
+
+      if (s.bedside_brief && s.bedside_brief.summary) {
+        $('briefBox').textContent = s.bedside_brief.summary;
+      }
 
       const f = s.focus;
       $('fphase').textContent = !f ? 'ready' : f.paused ? 'paused' : f.phase;
@@ -641,8 +719,9 @@
 
       const planes = (s.radar && s.radar.planes) || [];
       $('radarCard').style.display = (planes.length || showRadarForce) ? '' : 'none';
+      $('radarSvgBox').innerHTML = (s.radar && s.radar.map) ? renderRadarSvg(s.radar.map) : '';
       $('radarBox').innerHTML = planes.length ? planes.map(p => `
-        <div class="item"><div class="item-top"><b>${esc(p.call)}</b><span class="muted">${p.alt_ft} ft &middot; ${p.km} km</span></div></div>`).join('') : '<div class="muted">No planes nearby</div>';
+        <div class="item"><div class="item-top"><b>${esc(p.call)} &middot; ${esc(p.type_label || p.type || 'Aircraft')}</b><span class="pill">${esc(p.vert || '')}</span></div><div class="muted">${esc(p.hint || '')}</div></div>`).join('') : '<div class="muted">No planes nearby</div>';
 
       const steps = s.stats.steps, sleepMin = s.stats.sleep_minutes, stepTarget = s.settings.daily_step_target || 8000;
       $('healthCard').style.display = (steps != null || sleepMin != null) ? '' : 'none';

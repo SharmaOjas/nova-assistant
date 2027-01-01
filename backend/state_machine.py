@@ -171,37 +171,41 @@ def _render_screen_override(
         }
 
     if screen == "stocks":
-        quotes = (db.get_setting("stock_quotes") or {}).get("quotes", [])
+        sq = db.get_setting("stock_quotes") or {}
+        quotes = sq.get("quotes", []) if isinstance(sq, dict) else []
+        ai = sq.get("ai_digest") if isinstance(sq, dict) else None
+        tags = (ai.get("tags") or {}) if isinstance(ai, dict) else {}
         if quotes:
             step = 6
-            idx = int(ts // step) % len(quotes)
-            q = quotes[idx]
+            total_slides = len(quotes) + (1 if isinstance(ai, dict) and ai.get("oled_headline") else 0)
+            idx = int(ts // step) % total_slides
             ttl = min(ttl, max(2, step - (ts % step)))
-            p = float(q.get("price", 0))
-            pct = float(q.get("pct", 0))
-            p_str = f"{p:.0f}" if p >= 1000 else f"{p:.1f}"
-            sym = str(q.get("short", "STK"))[:7]
-            tag = str(q.get("entry_tag") or "")
-            title = f"{sym} {p_str} {pct:+.1f}%"
-            if tag.startswith("HIT"):
-                sub = f"ENTRY {tag}"
+            if idx == 0 and isinstance(ai, dict) and ai.get("oled_headline"):
+                title = str(ai.get("oled_headline") or "AI STOCK BRIEF")
+                sub = str(ai.get("oled_sub") or "WATCHLIST SUMMARY")
+                mood = "surprised" if "HIT" in title.upper() else "happy"
             else:
-                bp = q.get("base_price")
-                if bp is not None:
-                    bp_f = float(bp)
-                    bd_f = float(q.get("base_diff", 0))
-                    bpct = float(q.get("base_pct", 0))
-                    b_str = f"{bp_f:.0f}" if bp_f >= 100 else f"{bp_f:.1f}"
-                    d_str = f"{bd_f:+.0f}" if abs(bd_f) >= 10 else f"{bd_f:+.1f}"
-                    bd_tag = str(q.get("base_date") or "")[-2:] or "29"
-                    sub = f"D{bd_tag}:{b_str} {d_str} {bpct:+.1f}%"
+                q_idx = idx - (1 if isinstance(ai, dict) and ai.get("oled_headline") else 0)
+                q = quotes[q_idx % len(quotes)]
+                sym = str(q.get("short", "STK"))
+                pct = float(q.get("pct", 0))
+                tag = str(q.get("entry_tag") or "")
+                ai_phrase = str(tags.get(sym) or "").upper()
+                if tag.startswith("HIT"):
+                    title = f"{sym} ENTRY HIT"
+                    sub = f"CROSSED {tag.replace('HIT>=', 'RS ')}"
+                    mood = "surprised"
+                elif ai_phrase:
+                    title = f"{sym} {('UP' if (q.get('base_pct') or 0) >= 0.4 else ('DIP' if (q.get('base_pct') or 0) <= -0.4 else 'FLAT'))}"
+                    sub = ai_phrase
+                    mood = "happy" if pct >= 0 else "neutral"
                 else:
-                    pd_f = float(q.get("prev_diff", 0))
-                    sub = f"PREV {pd_f:+.1f} ({idx + 1}/{len(quotes)})"
-            mood = "surprised" if tag.startswith("HIT") else ("happy" if pct >= 0 else "neutral")
+                    title = f"{sym} {('STABLE' if abs(pct) < 0.4 else ('UP' if pct > 0 else 'DIPPED'))}"
+                    sub = "IN BUY ZONE" if tag.startswith("<=") else "SINCE 29 DEC"
+                    mood = "happy" if pct >= 0 else "neutral"
         else:
             title = "STOCK WATCHLIST"
-            sub = "TAP CHECK IN WEB"
+            sub = "TAP REFRESH IN WEB"
             mood = "neutral"
         return {
             "mode": "stocks",
@@ -216,18 +220,30 @@ def _render_screen_override(
     if screen == "radar":
         r = db.get_setting("latest_radar")
         planes = r.get("planes", []) if isinstance(r, dict) else []
+        rmap = r.get("map") if isinstance(r, dict) else None
+        icon = "plane"
+        if isinstance(rmap, dict) and rmap.get("home") and rmap.get("rwy09"):
+            h = rmap["home"]
+            r9, r27 = rmap["rwy09"], rmap["rwy27"]
+            r14, r32 = rmap["rwy14"], rmap["rwy32"]
+            pts_str = ";".join(
+                f"{p['x']},{p['y']},{p['hdg']}" for p in (rmap.get("planes") or [])[:4]
+            )
+            icon = f"rmap:{h[0]},{h[1]},{r9[0]},{r9[1]},{r27[0]},{r27[1]},{r14[0]},{r14[1]},{r32[0]},{r32[1]}|{pts_str}"
         if planes:
             p = planes[0]
-            trend = "^" if p.get("rate_fpm", 0) > 300 else ("v" if p.get("rate_fpm", 0) < -300 else "")
-            title = f"{p.get('call', '?')} {p.get('alt_ft', 0)}FT{trend}"
-            sub = f"{p.get('km', 0)}KM {p.get('type', '?')} ({len(planes)} NEAR)"
+            ac_word = str(p.get("type_label") or p.get("type") or "PLANE").upper()
+            vert = str(p.get("vert") or "FLYING").upper()
+            vert_short = "DESC" if vert.startswith("DESC") else ("CLIMB" if vert.startswith("CLIMB") else "LEVEL")
+            title = f"{p.get('call', 'FLIGHT')} {ac_word} {vert_short}"
+            sub = str(p.get("hint") or f"{vert} OVER MUMBAI").upper()
         else:
-            title = "FLIGHT RADAR"
-            sub = "NO PLANES NEARBY"
+            title = "MUMBAI SKY CLEAR"
+            sub = "HOME + VABB RUNWAYS"
         return {
             "mode": "radar",
             "mood": "neutral",
-            "icon": "plane",
+            "icon": icon,
             "title": clean_oled_text(title),
             "subtitle": clean_oled_text(sub),
             "priority": 75,

@@ -94,9 +94,9 @@ struct CloudDisplay {
   bool online;
   char mode[12];
   Mood mood;
-  char icon[16];
-  char title[22];
-  char subtitle[22];
+  char icon[96];
+  char title[24];
+  char subtitle[24];
   int priority;
   unsigned long ttlMs;
   unsigned long fetchedAt;
