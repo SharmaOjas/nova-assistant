@@ -190,44 +190,83 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
     source = "none"
 
     try:
-        headers = {"User-Agent": "NovaAssistant/1.0"}
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; NovaAssistant/1.0)"}
         async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
-            # 1. OpenSky (best low-alt coverage, short 4s timeout in case cloud IP throttled)
+            # 1. Public Flightradar24 Mumbai zone feed (complete coverage + aircraft type + origin/dest + vrate)
             try:
-                d_lat, d_lon = 0.30, 0.35
+                lat_hi, lat_lo = round(lat + 0.25, 3), round(lat - 0.28, 3)
+                lon_lo, lon_hi = round(lon - 0.30, 3), round(lon + 0.35, 3)
                 res = await client.get(
-                    "https://opensky-network.org/api/states/all",
-                    timeout=4.0,
-                    params={
-                        "lamin": round(lat - d_lat, 3),
-                        "lomin": round(lon - d_lon, 3),
-                        "lamax": round(lat + d_lat, 3),
-                        "lomax": round(lon + d_lon, 3),
-                    },
+                    f"https://data-cloud.flightradar24.com/zones/fcgi/feed.js?bounds={lat_hi},{lat_lo},{lon_lo},{lon_hi}&adsb=1&mlat=1&gnd=0&air=1",
+                    timeout=6.0,
                 )
                 if res.status_code == 200:
-                    for s in res.json().get("states") or []:
-                        if len(s) < 12 or s[8] or s[5] is None or s[6] is None:
+                    data = res.json()
+                    for k, v in data.items():
+                        if not isinstance(v, list) or len(v) < 17:
                             continue
-                        call = str(s[1] or "FLIGHT").strip() or "FLIGHT"
-                        rate = int(round(float(s[11]) * 196.85)) if s[11] is not None else 0
-                        hdg = float(s[10]) if s[10] is not None else 0.0
+                        plat, plon = v[1], v[2]
+                        if plat is None or plon is None or v[14] == 1:
+                            continue
+                        flight_no = str(v[13] or v[16] or "FLIGHT").strip() or "FLIGHT"
+                        orig = str(v[11] or "").strip()
+                        dest = str(v[12] or "").strip()
+                        route = f"{orig}->{dest}" if orig and dest else (f"TO {dest}" if dest else "")
+                        rate = int(v[15] or 0)
+                        hdg = float(v[3] or 0.0)
                         planes.append({
-                            "hex": str(s[0] or ""),
-                            "call": call,
-                            "lat": float(s[6]),
-                            "lon": float(s[5]),
+                            "hex": str(v[0] or ""),
+                            "call": flight_no,
+                            "route": route,
+                            "lat": float(plat),
+                            "lon": float(plon),
                             "hdg": round(hdg),
                             "rate_fpm": rate,
-                            "type": "?",
-                            "km": round(_haversine_km(lat, lon, float(s[6]), float(s[5])), 1),
+                            "type": str(v[8] or "?"),
+                            "km": round(_haversine_km(lat, lon, float(plat), float(plon)), 1),
                         })
                     if planes:
-                        source = "opensky"
+                        source = "fr24"
             except Exception:
                 pass
 
-            # 2. Fall back to adsb.fi (dist=70nm catches Mumbai arrivals/departures cleanly)
+            # 2. Fall back to OpenSky (short 4s timeout in case cloud IP throttled)
+            if not planes:
+                try:
+                    d_lat, d_lon = 0.30, 0.35
+                    res = await client.get(
+                        "https://opensky-network.org/api/states/all",
+                        timeout=4.0,
+                        params={
+                            "lamin": round(lat - d_lat, 3),
+                            "lomin": round(lon - d_lon, 3),
+                            "lamax": round(lat + d_lat, 3),
+                            "lomax": round(lon + d_lon, 3),
+                        },
+                    )
+                    if res.status_code == 200:
+                        for s in res.json().get("states") or []:
+                            if len(s) < 12 or s[8] or s[5] is None or s[6] is None:
+                                continue
+                            call = str(s[1] or "FLIGHT").strip() or "FLIGHT"
+                            rate = int(round(float(s[11]) * 196.85)) if s[11] is not None else 0
+                            hdg = float(s[10]) if s[10] is not None else 0.0
+                            planes.append({
+                                "hex": str(s[0] or ""),
+                                "call": call,
+                                "lat": float(s[6]),
+                                "lon": float(s[5]),
+                                "hdg": round(hdg),
+                                "rate_fpm": rate,
+                                "type": "?",
+                                "km": round(_haversine_km(lat, lon, float(s[6]), float(s[5])), 1),
+                            })
+                        if planes:
+                            source = "opensky"
+                except Exception:
+                    pass
+
+            # 3. Fall back to adsb.fi (dist=70nm catches Mumbai arrivals/departures cleanly)
             if not planes:
                 try:
                     res = await client.get(f"https://opendata.adsb.fi/api/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/70")
@@ -255,7 +294,7 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
                 except Exception:
                     pass
 
-            # 3. Fall back to adsb.lol
+            # 4. Fall back to adsb.lol
             if not planes:
                 res = await client.get(f"https://api.adsb.lol/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/80")
                 if res.status_code == 200:
@@ -289,7 +328,10 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
     for p in planes:
         p["type_label"] = human_aircraft(str(p.get("type", "?")))
         p["vert"] = _vertical_label(int(p.get("rate_fpm", 0)))
-        p["hint"] = _approach_hint(float(p["lat"]), float(p["lon"]), float(p.get("hdg", 0)), int(p.get("rate_fpm", 0)))
+        hint = _approach_hint(float(p["lat"]), float(p["lon"]), float(p.get("hdg", 0)), int(p.get("rate_fpm", 0)))
+        if p.get("route"):
+            hint = f"{p['route']} {hint.replace('APPROACH FROM ', 'FROM ')}"
+        p["hint"] = hint
 
     oled_map = _build_oled_map(lat, lon, planes)
     payload = {"source": source, "planes": planes[:8], "map": oled_map, "updated_at": now_ts}
