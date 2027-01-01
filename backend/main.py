@@ -68,6 +68,7 @@ class SettingsUpdateRequest(BaseModel):
     evening_start_hour: int | None = Field(default=None, ge=12, le=23)
     daily_step_target: int | None = Field(default=None, ge=1000, le=50000)
     rotate_sec: int | None = Field(default=None, ge=0, le=600)
+    stock_baseline_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 class MoodRequest(BaseModel):
@@ -76,7 +77,7 @@ class MoodRequest(BaseModel):
 
 
 class ScreenOverrideRequest(BaseModel):
-    screen: str = Field(pattern="^(auto|clock|plan|focus|mail|weather|radar)$")
+    screen: str = Field(pattern="^(auto|clock|plan|focus|mail|weather|stocks|radar)$")
     seconds: int = Field(default=300, ge=15, le=3600)
 
 
@@ -264,6 +265,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 "evening_start_hour": int(db.get_setting("evening_start_hour", settings.evening_start_hour)),
                 "daily_step_target": int(db.get_setting("daily_step_target", settings.daily_step_target)),
                 "rotate_sec": int(db.get_setting("rotate_sec", 0)),
+                "stock_baseline_date": str(
+                    db.get_setting("stock_baseline_date", settings.stock_baseline_date) or "2026-12-29"
+                ),
             },
         }
 
@@ -327,7 +331,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return {"event_id": eid, "display": compute_display_state(db, settings)}
 
     @app.post("/api/settings", dependencies=[Depends(require_nova_key)])
-    def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
+    async def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
         now_ts = int(time.time())
         if body.night_enabled is not None:
             db.set_setting("night_enabled", body.night_enabled, now_ts)
@@ -343,6 +347,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             db.set_setting("daily_step_target", body.daily_step_target, now_ts)
         if body.rotate_sec is not None:
             db.set_setting("rotate_sec", body.rotate_sec, now_ts)
+        if body.stock_baseline_date is not None:
+            db.set_setting("stock_baseline_date", body.stock_baseline_date, now_ts)
+            await run_stock_alerts(db, settings, now_ts=now_ts)
         return {"ok": True, "display": compute_display_state(db, settings, now_ts)}
 
     @app.post("/api/mood", dependencies=[Depends(require_nova_key)])
@@ -357,6 +364,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             w = db.get_setting("latest_weather")
             if not isinstance(w, dict) or (now_ts - int(w.get("updated_at", 0))) > 600:
                 await run_weather_alerts(db, settings, now_ts=now_ts)
+        elif screen == "stocks":
+            sq = db.get_setting("stock_quotes")
+            if not isinstance(sq, dict) or not sq.get("quotes") or (now_ts - int(sq.get("updated_at", 0))) > 300:
+                await run_stock_alerts(db, settings, now_ts=now_ts)
         elif screen == "radar":
             await fetch_nearby_flights(db, settings)
         elif screen == "mail" and not db.list_mail_items(limit=1):

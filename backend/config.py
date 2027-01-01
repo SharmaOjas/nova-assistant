@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     stock_move_pct_threshold: float = 2.0
     stock_rsi_low: float = 30.0
     stock_rsi_high: float = 70.0
+    stock_baseline_date: str = "2026-12-29"
 
     home_lat: float = 19.1360
     home_lon: float = 72.8540

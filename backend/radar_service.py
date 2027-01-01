@@ -66,7 +66,7 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
 
             # Fall back to adsb.fi (~1 req/s, zero daily cap, includes aircraft type)
             if not planes:
-                res = await client.get(f"https://opendata.adsb.fi/api/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/35")
+                res = await client.get(f"https://opendata.adsb.fi/api/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/60")
                 if res.status_code == 200:
                     for a in res.json().get("aircraft", []):
                         alt = a.get("alt_baro")
@@ -83,6 +83,26 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
                         })
                     if planes:
                         source = "adsb.fi"
+
+            # Final fallback: adsb.lol regional traffic
+            if not planes:
+                res = await client.get(f"https://api.adsb.lol/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/80")
+                if res.status_code == 200:
+                    for a in res.json().get("ac", []):
+                        alt = a.get("alt_baro")
+                        plat, plon = a.get("lat"), a.get("lon")
+                        if not isinstance(alt, (int, float)) or plat is None or plon is None:
+                            continue
+                        call = str(a.get("flight") or "UNKNOWN").strip()
+                        planes.append({
+                            "call": call or "UNKNOWN",
+                            "alt_ft": int(round(alt)),
+                            "rate_fpm": int(round(a.get("baro_rate") or 0)),
+                            "type": str(a.get("t") or "?"),
+                            "km": round(_haversine_km(lat, lon, float(plat), float(plon)), 1),
+                        })
+                    if planes:
+                        source = "adsb.lol"
     except Exception:
         pass
 

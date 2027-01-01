@@ -93,8 +93,10 @@ async def run_stock_alerts(
         db.record_job_run("stock_signals", "skipped", "No STOCK_WATCHLIST configured", ts + 300, ts)
         return {"status": "skipped", "alerts": 0}
 
+    market_tz = ZoneInfo(settings.market_tz)
     market_open = force_market_open or _is_market_open(settings, ts)
-    date_str = datetime.fromtimestamp(ts, tz=ZoneInfo(settings.market_tz)).strftime("%Y-%m-%d")
+    date_str = datetime.fromtimestamp(ts, tz=market_tz).strftime("%Y-%m-%d")
+    baseline_date = str(db.get_setting("stock_baseline_date", settings.stock_baseline_date) or "2026-12-29").strip()[:10]
     alerts_emitted = 0
     quotes: list[dict[str, Any]] = []
 
@@ -114,8 +116,19 @@ async def run_stock_alerts(
                 if not result:
                     continue
                 meta = result.get("meta", {})
+                timestamps = result.get("timestamp") or []
                 raw_closes = result.get("indicators", {}).get("quote", [{}])[0].get("close", [])
-                closes = [float(c) for c in raw_closes if c is not None]
+                dated_closes: list[tuple[str, float]] = []
+                for idx_c, c in enumerate(raw_closes):
+                    if c is None:
+                        continue
+                    d_str = (
+                        datetime.fromtimestamp(int(timestamps[idx_c]), tz=market_tz).strftime("%Y-%m-%d")
+                        if idx_c < len(timestamps)
+                        else ""
+                    )
+                    dated_closes.append((d_str, float(c)))
+                closes = [c for _, c in dated_closes]
                 if len(closes) < 2:
                     continue
                 price = float(meta.get("regularMarketPrice") or closes[-1])
@@ -124,13 +137,33 @@ async def run_stock_alerts(
                 pct = float(meta["regularMarketChangePercent"]) if meta.get("regularMarketChangePercent") is not None else (
                     ((price - prev_close) / prev_close) * 100.0 if prev_close > 0 else 0.0
                 )
+                if meta.get("previousClose") is None and abs(pct) > 0 and meta.get("regularMarketChangePercent") is not None:
+                    prev_close = price / (1.0 + pct / 100.0)
+                prev_diff = price - prev_close
+
+                # Baseline close (e.g. 2026-12-29): exact match or latest trading bar on/before baseline_date
+                base_price: float | None = None
+                base_date_actual = baseline_date
+                for d_str, c_val in dated_closes:
+                    if d_str and d_str <= baseline_date:
+                        base_price = c_val
+                        base_date_actual = d_str
+                base_diff = (price - base_price) if base_price else None
+                base_pct = ((base_diff / base_price) * 100.0) if (base_price and base_price > 0 and base_diff is not None) else None
+
                 rsi = compute_rsi(closes[:-1] + [price], period=14)
                 short_sym = sym.split(".")[0].upper()[:8]
                 quotes.append({
                     "symbol": sym,
                     "short": short_sym,
                     "price": round(price, 2),
+                    "prev_close": round(prev_close, 2),
+                    "prev_diff": round(prev_diff, 2),
                     "pct": round(pct, 2),
+                    "base_date": base_date_actual,
+                    "base_price": round(base_price, 2) if base_price is not None else None,
+                    "base_diff": round(base_diff, 2) if base_diff is not None else None,
+                    "base_pct": round(base_pct, 2) if base_pct is not None else None,
                     "rsi": round(rsi, 1) if rsi is not None else None,
                 })
 

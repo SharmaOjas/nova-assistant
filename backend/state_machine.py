@@ -13,8 +13,8 @@ from backend.config import Settings
 from backend.db import Database
 
 OLED_MAX_CHARS = 21
-SCREEN_ORDER = ["auto", "clock", "plan", "focus", "mail", "weather", "radar"]
-ROTATE_SCREENS = ["eyes", "clock", "plan", "weather", "mail", "radar"]
+SCREEN_ORDER = ["auto", "clock", "plan", "focus", "mail", "weather", "stocks", "radar"]
+ROTATE_SCREENS = ["eyes", "clock", "plan", "weather", "stocks", "mail", "radar"]
 
 
 def clean_oled_text(text: str, max_len: int = OLED_MAX_CHARS) -> str:
@@ -50,7 +50,7 @@ def get_active_screen_override(db: Database, now_ts: int | None = None) -> tuple
     ov = db.get_setting("screen_override")
     if isinstance(ov, dict) and int(ov.get("expires_at", 0)) > ts:
         screen = str(ov.get("screen", "auto"))
-        if screen in {"clock", "plan", "focus", "mail", "weather", "radar", "msg"}:
+        if screen in {"clock", "plan", "focus", "mail", "weather", "stocks", "radar", "msg"}:
             return screen, int(ov["expires_at"]) - ts
     return "auto", 0
 
@@ -164,6 +164,45 @@ def _render_screen_override(
             "mode": "mail",
             "mood": "neutral",
             "icon": "mail",
+            "title": clean_oled_text(title),
+            "subtitle": clean_oled_text(sub),
+            "priority": 75,
+            "ttl_seconds": ttl,
+        }
+
+    if screen == "stocks":
+        quotes = (db.get_setting("stock_quotes") or {}).get("quotes", [])
+        if quotes:
+            step = 6
+            idx = int(ts // step) % len(quotes)
+            q = quotes[idx]
+            ttl = min(ttl, max(2, step - (ts % step)))
+            p = float(q.get("price", 0))
+            pct = float(q.get("pct", 0))
+            p_str = f"{p:.0f}" if p >= 1000 else f"{p:.1f}"
+            sym = str(q.get("short", "STK"))[:7]
+            title = f"{sym} {p_str} {pct:+.1f}%"
+            bp = q.get("base_price")
+            if bp is not None:
+                bp_f = float(bp)
+                bd_f = float(q.get("base_diff", 0))
+                bpct = float(q.get("base_pct", 0))
+                b_str = f"{bp_f:.0f}" if bp_f >= 100 else f"{bp_f:.1f}"
+                d_str = f"{bd_f:+.0f}" if abs(bd_f) >= 10 else f"{bd_f:+.1f}"
+                bd_tag = str(q.get("base_date") or "")[-2:] or "29"
+                sub = f"D{bd_tag}:{b_str} {d_str} {bpct:+.1f}%"
+            else:
+                pd_f = float(q.get("prev_diff", 0))
+                sub = f"PREV {pd_f:+.1f} ({idx + 1}/{len(quotes)})"
+            mood = "happy" if pct >= 0 else "neutral"
+        else:
+            title = "STOCK WATCHLIST"
+            sub = "TAP CHECK IN WEB"
+            mood = "neutral"
+        return {
+            "mode": "stocks",
+            "mood": mood,
+            "icon": "stock",
             "title": clean_oled_text(title),
             "subtitle": clean_oled_text(sub),
             "priority": 75,

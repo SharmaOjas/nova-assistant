@@ -19,6 +19,7 @@
     .sub { color:var(--dim); font-size:14px; margin:4px 0 14px; }
     .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:14px; margin-bottom:12px; }
     .card h2 { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    .grid4 { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
     .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
     .grid2 { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-bottom:8px; }
     button { font:inherit; font-size:15px; color:var(--text); background:#1f2531; border:1px solid var(--line); border-radius:12px; padding:10px 8px; cursor:pointer; }
@@ -46,8 +47,13 @@
     .badge.acc { background:rgba(94,234,212,.16); color:var(--acc); }
     .badge.urgent { background:rgba(239,68,68,.18); color:#fca5a5; }
     .draft-box { margin-top:8px; background:#0b0e14; border:1px solid var(--line); border-radius:10px; padding:9px; font-size:13px; color:#cbd5e1; white-space:pre-wrap; }
-    .quote-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:6px; margin-bottom:10px; }
-    .quote-pill { background:#0f1218; border:1px solid var(--line); border-radius:10px; padding:8px 10px; display:flex; justify-content:space-between; align-items:center; font-size:13px; }
+    .stk-wrap { overflow-x:auto; margin:8px 0 10px; }
+    .stk-tbl { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+    .stk-tbl th { text-align:right; color:var(--dim); font-weight:600; padding:4px 4px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    .stk-tbl th:first-child, .stk-tbl td:first-child { text-align:left; }
+    .stk-tbl td { text-align:right; padding:7px 4px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    .stk-tbl tr:last-child td { border-bottom:0; }
+    .stk-sub { display:block; font-size:11px; color:var(--dim); }
     .up { color:var(--acc); }
     .dn { color:#fca5a5; }
     .done { text-decoration:line-through; color:var(--dim); }
@@ -72,11 +78,8 @@
 
   <div class="card">
     <h2>Screen Control <span id="screenTtl" class="muted">Auto</span></h2>
-    <div class="grid2">
-      <button class="primary" id="nextPageBtn">Next Page &rsaquo;</button>
-      <button id="autoEyesBtn">Eyes (Auto)</button>
-    </div>
-    <div class="grid3" id="screenBar"></div>
+    <button class="primary" id="nextPageBtn" style="width:100%;margin-bottom:8px">Next Page &rsaquo;</button>
+    <div class="grid4" id="screenBar"></div>
   </div>
 
   <div class="card">
@@ -188,6 +191,8 @@
         <input id="s_steps" type="number" min="1000" max="50000" placeholder="Step target">
         <select id="s_ev"></select>
       </div>
+      <label>Stock baseline compare date (e.g. 2026-12-29)</label>
+      <input id="s_base" type="date">
       <div class="row">
         <button class="primary" id="saveSet">Save settings</button>
         <button id="resetKey" style="flex:0 0 110px">Change Key</button>
@@ -198,7 +203,7 @@
   <script>
     const $ = id => document.getElementById(id);
     const MOODS = [['happy','Happy'],['love','Love'],['surprised','Wow'],['tired','Tired'],['angry','Focused'],['sleepy','Sleepy']];
-    const SCREENS = [['clock','Clock'],['plan','Plan'],['focus','Focus'],['mail','Mail'],['weather','Weather'],['radar','Radar']];
+    const SCREENS = [['auto','Eyes'],['clock','Clock'],['plan','Plan'],['focus','Focus'],['mail','Mail'],['weather','Weather'],['stocks','Stocks'],['radar','Radar']];
     let fmin = 25, S = null, syncedAt = 0, loaded = false, inflight = false;
 
     const getKey = () => localStorage.getItem('nova_api_key') || '';
@@ -243,7 +248,6 @@
     }
 
     function setActiveScreenBtn(ov) {
-      $('autoEyesBtn').classList.toggle('on', ov === 'auto');
       for (const x of $('screenBar').children) x.classList.toggle('on', x.dataset.s === ov);
       $('screenTtl').textContent = ov === 'auto' ? 'Auto' : '5m left';
     }
@@ -253,11 +257,6 @@
       api('/api/screen/next', { method: 'POST' })
         .then(r => { setActiveScreenBtn(r.screen); if (r.display) paintDisplay(r.display); refresh(); })
         .finally(() => { $('nextPageBtn').disabled = false; });
-    };
-
-    $('autoEyesBtn').onclick = () => {
-      setActiveScreenBtn('auto');
-      api('/api/screen', { method: 'POST', body: JSON.stringify({ screen: 'auto' }) }).then(r => { if (r.display) paintDisplay(r.display); refresh(); });
     };
 
     for (const [k, label] of SCREENS) {
@@ -338,7 +337,8 @@
         night_end_hour: +$('s_ne').value,
         calendar_plan_lead_minutes: +$('s_lead').value || 15,
         daily_step_target: +$('s_steps').value || 8000,
-        evening_start_hour: +$('s_ev').value || 18
+        evening_start_hour: +$('s_ev').value || 18,
+        stock_baseline_date: $('s_base').value || '2026-12-29'
       })
     }).then(() => { $('saveSet').textContent = 'Saved'; setTimeout(() => $('saveSet').textContent = 'Save settings', 1500); refresh(); });
 
@@ -366,7 +366,6 @@
       paintDisplay(s.display);
 
       const ov = s.screen_override || 'auto';
-      $('autoEyesBtn').classList.toggle('on', ov === 'auto');
       for (const b of $('screenBar').children) b.classList.toggle('on', b.dataset.s === ov);
       $('screenTtl').textContent = ov === 'auto' ? 'Auto' : (ov === 'msg' ? 'Note active' : `${Math.max(1, Math.ceil((s.screen_override_ttl || 0) / 60))}m left`);
 
@@ -388,11 +387,23 @@
 
       const qs = s.stock_quotes || [];
       if (qs.length) {
-        $('quotesBox').innerHTML = `<div class="quote-grid">${qs.map(q => `
-          <div class="quote-pill">
-            <b>${esc(q.short)}</b>
-            <span>${q.price} <span class="${q.pct >= 0 ? 'up' : 'dn'}">${q.pct >= 0 ? '+' : ''}${q.pct}%</span></span>
-          </div>`).join('')}</div>`;
+        const bDate = (s.settings && s.settings.stock_baseline_date) || '2026-12-29';
+        const bShort = bDate.slice(5);
+        const fmtSign = n => (n >= 0 ? '+' : '') + Number(n).toFixed(2);
+        $('quotesBox').innerHTML = `<div class="stk-wrap"><table class="stk-tbl">
+          <thead><tr><th>Stock</th><th>${esc(bShort)}</th><th>Today</th><th>vs Prev</th><th>vs ${esc(bShort)}</th></tr></thead>
+          <tbody>${qs.map(q => {
+            const pCls = q.pct >= 0 ? 'up' : 'dn';
+            const bCls = (q.base_pct ?? 0) >= 0 ? 'up' : 'dn';
+            return `<tr>
+              <td><b>${esc(q.short)}</b><span class="stk-sub">RSI ${q.rsi ?? '-'}</span></td>
+              <td>${q.base_price != null ? q.base_price : '-'}</td>
+              <td><b>${q.price}</b></td>
+              <td class="${pCls}">${q.pct >= 0 ? '+' : ''}${q.pct}%<span class="stk-sub">${q.prev_diff != null ? fmtSign(q.prev_diff) : ''}</span></td>
+              <td class="${bCls}">${q.base_pct != null ? (q.base_pct >= 0 ? '+' : '') + q.base_pct + '%' : '-'}<span class="stk-sub">${q.base_diff != null ? fmtSign(q.base_diff) : ''}</span></td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>`;
       } else {
         $('quotesBox').innerHTML = '';
       }
@@ -510,6 +521,7 @@
         $('s_lead').value = String(s.settings.calendar_plan_lead_minutes);
         $('s_steps').value = String(stepTarget);
         $('s_ev').value = String(s.settings.evening_start_hour || 18);
+        $('s_base').value = String(s.settings.stock_baseline_date || '2026-12-29');
         loaded = true;
       }
       tick();

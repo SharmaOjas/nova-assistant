@@ -234,6 +234,10 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
     market_ts = int(datetime(2027, 1, 1, 11, 0, 0, tzinfo=tz).timestamp())
 
     # Simulate chartPreviousClose (2mo ago) being way lower, while regularMarketChangePercent is +0.22%
+    ts_dec29 = int(datetime(2026, 12, 29, 15, 30, 0, tzinfo=tz).timestamp())
+    ts_dec31 = int(datetime(2026, 12, 31, 15, 30, 0, tzinfo=tz).timestamp())
+    ts_jan01 = int(datetime(2027, 1, 1, 15, 30, 0, tzinfo=tz).timestamp())
+
     class FakeYahoo:
         status_code = 200
         def json(self):
@@ -245,7 +249,8 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
                             "chartPreviousClose": 1398.0,
                             "regularMarketChangePercent": 0.222,
                         },
-                        "indicators": {"quote": [{"close": [1620.0, 1623.8, 1627.4]}]},
+                        "timestamp": [ts_dec29, ts_dec31, ts_jan01],
+                        "indicators": {"quote": [{"close": [1610.0, 1623.8, 1627.4]}]},
                     }]
                 }
             }
@@ -253,5 +258,18 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
     with patch("httpx.AsyncClient.get", new=AsyncMock(return_value=FakeYahoo())):
         res = asyncio.run(run_stock_alerts(db, settings, now_ts=market_ts))
         assert res["alerts"] == 0
-        assert res["quotes"][0]["pct"] == 0.22
+        q = res["quotes"][0]
+        assert q["pct"] == 0.22
+        assert q["base_price"] == 1610.0
+        assert q["base_diff"] == 17.4
+        assert q["base_pct"] == 1.08
+
+    # Verify OLED Stocks screen renders compact 21-char lines with Dec 29 baseline comparison
+    db.set_setting("screen_override", {"screen": "stocks", "expires_at": market_ts + 300}, now_ts=market_ts)
+    disp = compute_display_state(db, settings, now_ts=market_ts)
+    assert disp["mode"] == "stocks"
+    assert disp["icon"] == "stock"
+    assert len(disp["title"]) <= OLED_MAX_CHARS
+    assert len(disp["subtitle"]) <= OLED_MAX_CHARS
+    assert "D29:" in disp["subtitle"]
     db.close()
