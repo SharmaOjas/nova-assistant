@@ -71,18 +71,19 @@ def _vertical_label(rate_fpm: int) -> str:
     return "CRUISING"
 
 
-def _approach_hint(lat: float, lon: float, hdg: float, rate_fpm: int) -> str:
+def _approach_hint(lat: float, lon: float, hdg: float, rate_fpm: int, route: str = "") -> str:
     brg_from_apt = _bearing_deg(VABB_CENTER[0], VABB_CENTER[1], lat, lon)
     brg_to_apt = (brg_from_apt + 180.0) % 360.0
     diff = abs((hdg - brg_to_apt + 180.0) % 360.0 - 180.0)
     card = _cardinal(brg_from_apt)
+    prefix = f"{route} " if route else ""
     if rate_fpm <= -220 and diff <= 65:
-        return f"APPROACH FROM {card}"
+        return f"{prefix}APPR FROM {card}"
     if rate_fpm >= 220:
-        return f"CLIMBING TOWARD {_cardinal(hdg)}"
+        return f"{prefix}CLIMB TO {_cardinal(hdg)}"
     if rate_fpm <= -220:
-        return f"DESCENDING {card} OF BOM"
-    return f"FLYING {_cardinal(hdg)} NEAR {card}"
+        return f"{prefix}DESC NEAR {card}"
+    return f"{prefix}FLY {_cardinal(hdg)} ({card})"
 
 
 def _build_oled_map(
@@ -328,10 +329,9 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
     for p in planes:
         p["type_label"] = human_aircraft(str(p.get("type", "?")))
         p["vert"] = _vertical_label(int(p.get("rate_fpm", 0)))
-        hint = _approach_hint(float(p["lat"]), float(p["lon"]), float(p.get("hdg", 0)), int(p.get("rate_fpm", 0)))
-        if p.get("route"):
-            hint = f"{p['route']} {hint.replace('APPROACH FROM ', 'FROM ')}"
-        p["hint"] = hint
+        p["hint"] = _approach_hint(
+            float(p["lat"]), float(p["lon"]), float(p.get("hdg", 0)), int(p.get("rate_fpm", 0)), str(p.get("route", ""))
+        )
 
     oled_map = _build_oled_map(lat, lon, planes)
     payload = {"source": source, "planes": planes[:8], "map": oled_map, "updated_at": now_ts}

@@ -332,16 +332,16 @@ def _rule_stock_status(q: dict[str, Any], ents: list[dict[str, Any]]) -> str:
     if bpct is not None:
         bf = float(bpct)
         if bf >= 2.0:
-            return "Moving higher since 29 Dec"
+            return "Stronger vs Dec 29"
         if bf >= 0.4:
-            return "Slightly up since 29 Dec"
+            return "Up gently vs Dec 29"
         if bf <= -2.0:
-            return "Cooled down since 29 Dec"
+            return "Cooled down vs Dec 29"
         if bf <= -0.4:
-            return "Slightly down since 29 Dec"
+            return "Dipped vs Dec 29"
     if abs(pct) < 0.4:
         return "Price stable / flat"
-    return "Small move, hold steady"
+    return "Steady vs Dec 29"
 
 
 async def summarize_stocks_with_ai(
