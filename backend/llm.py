@@ -502,6 +502,39 @@ async def summarize_stocks_with_ai(
         }
 
 
+_NON_ENTITY_WORDS = {
+    "today", "tomorrow", "yesterday", "tonight", "morning", "evening", "outside",
+    "weather", "sunny", "cloudy", "rain", "clear", "hazy", "smoky", "mist",
+    "calendar", "event", "events", "inbox", "mail", "email", "emails", "unread",
+    "main", "second", "check", "verify", "security", "password", "reset", "alert",
+    "alerts", "markets", "market", "stocks", "stock", "steady", "quiet", "open",
+    "pending", "task", "tasks", "deadline", "deadlines", "review", "follow",
+    "followup", "nova", "your", "you", "there", "here", "this", "that", "these",
+    "those", "with", "from", "none", "action", "actions", "urgent", "important",
+    "confirm", "requested", "account", "internship", "internships", "job", "jobs",
+    "offer", "role", "monday", "tuesday", "wednesday", "thursday", "friday",
+    "saturday", "sunday", "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+}
+
+
+def _brief_mentions_only_known_entities(
+    text: str, context: dict[str, Any]
+) -> bool:
+    """Verify every capitalized entity word in AI brief exists in actual source context."""
+    ctx_lower = json.dumps(context, default=str).lower()
+    for word in re.findall(r"\b[A-Z][a-zA-Z0-9&.-]{2,}\b", text):
+        clean_w = word.strip(".,!?:;").lower()
+        if not clean_w or clean_w in _NON_ENTITY_WORDS:
+            continue
+        # Allow words like "No", "All", "One", "Two", "Keep", "Make", "Both"
+        if len(clean_w) <= 3 or clean_w in {"both", "most", "some", "many", "good", "stay", "only", "make", "take", "still", "need", "have", "next"}:
+            continue
+        if clean_w not in ctx_lower:
+            return False
+    return True
+
+
 async def generate_bedside_brief(
     weather: dict[str, Any] | None,
     next_event: dict[str, Any] | None,
@@ -514,18 +547,24 @@ async def generate_bedside_brief(
 ) -> dict[str, Any]:
     """Build consistent Top-3 ranked briefing + 2-sentence summary using the exact same mail/stock/tracker data."""
     open_tasks = [t["title"] for t in tasks if t.get("status") == "open"][:4]
-    sec_mails = [m for m in mail_items if is_security_mail(str(m.get("sender", "")), str(m.get("subject", "")), str(m.get("summary", "")))]
+    sec_mails = [
+        m for m in mail_items
+        if is_security_mail(str(m.get("sender", "")), str(m.get("subject", "")), str(m.get("summary", "")))
+        and int(m.get("is_high_priority", 1)) == 1
+        and "(Confirmed by you)" not in str(m.get("summary", ""))
+    ]
     active_ints = [i for i in (internships or []) if i.get("status") not in ("rejected", "archived")]
 
     # Deterministic ranked Top 3 by urgency/deadline
     top_3: list[str] = []
     for sm in sec_mails[:1]:
         who = str(sm.get("sender") or "Account").split("<")[0].strip()
-        top_3.append(f"Verify {who} password reset / security alert")
+        top_3.append(f"Verify {who} password reset directly on {who}")
     for it in sorted(active_ints, key=lambda x: x.get("deadline") or x.get("follow_up_date") or "9999-12-31"):
         dl = it.get("deadline") or it.get("follow_up_date")
         if dl:
-            top_3.append(f"{it['company']} ({it['role']}) — due {dl}")
+            lbl = "deadline" if it.get("deadline") else "follow-up"
+            top_3.append(f"{it['company']} ({it['role']}) — {lbl} {dl}")
         if len(top_3) >= 3:
             break
     if len(top_3) < 3 and next_event:
@@ -557,20 +596,20 @@ async def generate_bedside_brief(
         "inbox_summary_exact": inbox_sum,
         "inbox_items": [
             {"from": str(m.get("sender", "")).split("<")[0].strip(), "gist": m.get("summary") or m.get("subject")}
-            for m in mail_items[:5]
+            for m in mail_items[:6]
         ],
         "next_event": next_event["title"] if next_event else None,
         "open_tasks": open_tasks,
         "internships_by_deadline": [
             {"company": i["company"], "role": i["role"], "status": i["status"], "deadline": i.get("deadline"), "follow_up": i.get("follow_up_date")}
-            for i in active_ints[:4]
+            for i in active_ints[:5]
         ],
         "stock_summary": (ai_stocks or {}).get("oled_headline"),
     }
     system = (
         "You are Nova, a warm, strictly factual desk & bedside companion.\n"
         "CRITICAL: ONLY mention companies, emails, tasks, or events explicitly present in the JSON context. NEVER invent or remember old ones.\n"
-        "If security_alerts is non-empty, make it #1 in top_3 and advise verifying it wasn't unauthorized.\n"
+        "If security_alerts is non-empty, make it #1 in top_3 and advise verifying directly on the site (not via email links).\n"
         "Return exact JSON:\n"
         "- top_3: array of up to 3 short action strings ranked by deadline/urgency\n"
         "- summary: 2 clear sentences matching inbox_summary_exact, weather, and deadlines\n"
@@ -581,9 +620,13 @@ async def generate_bedside_brief(
         raw = await _chat_json(system, json.dumps(context, default=str), settings)
         ai_top = raw.get("top_3")
         final_top = [str(x).strip()[:120] for x in ai_top[:3] if str(x).strip()] if isinstance(ai_top, list) and ai_top else top_3[:3]
+        candidate_sum = str(raw.get("summary") or fallback_msg).strip()[:380]
+        # Programmatic verification: reject if LLM hallucinated any company/sender absent from context
+        if not _brief_mentions_only_known_entities(candidate_sum + " " + " ".join(final_top), context):
+            return {"top_3": top_3[:3], "summary": fallback_msg, "oled_title": oled_t, "oled_subtitle": oled_s}
         return {
             "top_3": final_top,
-            "summary": str(raw.get("summary") or fallback_msg).strip()[:380],
+            "summary": candidate_sum,
             "oled_title": clean_oled_text(str(raw.get("oled_title") or oled_t)),
             "oled_subtitle": clean_oled_text(str(raw.get("oled_subtitle") or oled_s)),
         }
@@ -640,14 +683,15 @@ async def extract_job_alerts_with_ai(
                 comp = str(j.get("company") or "Hiring Alert").strip()[:60]
                 role = str(j.get("role") or "Open Role").strip()[:80]
                 loc = str(j.get("location") or "Check listing").strip()[:40]
-                url = str(j.get("apply_url") or "").strip()
-                if not url.startswith("http"):
-                    url = _fallback_url(comp, role, comp)
+                raw_url = str(j.get("apply_url") or "").strip()
+                is_direct = raw_url.startswith("http")
+                url = raw_url if is_direct else _fallback_url(comp, role, comp)
                 jobs.append({
                     "company": comp,
                     "role": role,
                     "location": loc,
                     "apply_url": url,
+                    "is_search_link": not is_direct,
                     "source_account": str(j.get("source_account") or "MAIN"),
                 })
             if jobs:
@@ -670,6 +714,7 @@ async def extract_job_alerts_with_ai(
             "role": txt[:80],
             "location": loc,
             "apply_url": _fallback_url(sender, txt[:40], sender),
+            "is_search_link": True,
             "source_account": str(m.get("account_label") or "MAIN"),
         })
     return out

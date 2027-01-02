@@ -412,18 +412,22 @@
       const d = new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       return mins < 1 ? `just now · ${d}` : (mins < 60 ? `${mins}m ago · ${d}` : `${Math.floor(mins / 60)}h ago · ${d}`);
     };
-    const fmtEvTime = (startTs, endTs) => {
+    const fmtEvTime = (startTs, endTs, tz) => {
+      const zone = tz || 'Asia/Kolkata';
+      const ymd = d => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+      const hmFmt = d => new Intl.DateTimeFormat([], { timeZone: zone, hour: '2-digit', minute: '2-digit' }).format(d);
       const now = new Date();
       const s = new Date(startTs * 1000);
-      const hm = s.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const e = new Date(endTs * 1000);
       if (startTs * 1000 <= Date.now() && endTs * 1000 > Date.now()) {
-        return `Happening now · ends ${new Date(endTs * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+        return `Happening now · ends ${hmFmt(e)}`;
       }
-      const todayKey = now.toDateString();
-      const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toDateString();
-      if (s.toDateString() === todayKey) return `Today, ${hm}`;
-      if (s.toDateString() === tom) return `Tomorrow, ${hm}`;
-      return `${s.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${hm}`;
+      const todayIst = ymd(now);
+      const tomIst = ymd(new Date(now.getTime() + 86400000));
+      const evIst = ymd(s);
+      if (evIst === todayIst) return `Today, ${hmFmt(s)}`;
+      if (evIst === tomIst) return `Tomorrow, ${hmFmt(s)}`;
+      return `${new Intl.DateTimeFormat([], { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' }).format(s)}, ${hmFmt(s)}`;
     };
 
     async function api(path, opts = {}) {
@@ -591,6 +595,7 @@
     window.copyText = (txt, btn) => navigator.clipboard.writeText(txt).then(() => { const p = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = p, 1200); });
     window.dismissFollowup = tid => api(`/api/followups/${encodeURIComponent(tid)}/dismiss`, { method: 'POST' }).then(refresh);
     window.dismissDraft = mid => api(`/api/drafts/${encodeURIComponent(mid)}/dismiss`, { method: 'POST' }).then(refresh);
+    window.ackSecurityMail = mid => api(`/api/mail/${encodeURIComponent(mid)}/ack`, { method: 'POST' }).then(refresh);
     window.toggleCapture = id => api(`/api/capture/${id}/toggle`, { method: 'POST' }).then(refresh);
 
     $('saveSet').onclick = () => api('/api/settings', {
@@ -777,7 +782,7 @@
       const hasFutureEv = s.next_event && Number(s.next_event.end_ts) * 1000 > Date.now();
       $('calCard').style.display = (hasFutureEv || showCalForce) ? '' : 'none';
       if (hasFutureEv) {
-        const whenTxt = fmtEvTime(s.next_event.start_ts, s.next_event.end_ts);
+        const whenTxt = fmtEvTime(s.next_event.start_ts, s.next_event.end_ts, s.timezone);
         $('calBox').innerHTML = `<div class="item-top" style="align-items:flex-start"><b style="word-break:break-word;flex:1">${esc(s.next_event.title)}</b><span class="muted" style="white-space:nowrap">${esc(whenTxt)}</span></div>`;
       } else {
         $('calBox').innerHTML = '<div class="muted">No upcoming events</div>';
@@ -788,13 +793,14 @@
       $('mailSummaryBox').textContent = (s.mail_ai && s.mail_ai.summary) ? s.mail_ai.summary : '';
       const mail = s.mail_items || [];
       $('mailBox').innerHTML = mail.length ? mail.slice(0, 5).map(m => {
-        const isSec = /password|reset|otp|security|verify/i.test(`${m.sender} ${m.subject} ${m.summary}`);
+        const isSec = /password|reset|otp|security|verify/i.test(`${m.sender} ${m.subject} ${m.summary}`) && m.is_high_priority && !/confirmed by you/i.test(m.summary || '');
         return `<div class="item">
           <div class="item-top">
             <b>${esc(m.sender.split('<')[0].trim() || m.account_label)}</b>
             <span>${isSec ? '<span class="pill err">SECURITY CHECK</span> ' : ''}<span class="pill ${m.is_high_priority && !isSec ? 'warn' : ''}">${esc(m.account_label)}</span></span>
           </div>
           <div class="muted" style="margin-top:3px">${esc(m.summary || m.subject)}</div>
+          ${isSec ? `<div class="row mt8"><span class="muted" style="font-size:12px">Check directly on site, not links</span><button class="sm" style="flex:0 0 112px" onclick='ackSecurityMail(${JSON.stringify(m.message_id)})'>That was me</button></div>` : ''}
           ${m.draft_status === 'ready' && m.draft_body ? `
             <div class="draft-box">${esc(m.draft_body)}</div>
             <div class="row mt8">
@@ -830,7 +836,7 @@
           </div>
           <div class="muted" style="margin-top:2px">${esc(j.company)} &middot; ${esc(j.location)}</div>
           <div class="row mt8">
-            <a href="${esc(j.apply_url)}" target="_blank" rel="noopener" style="color:var(--acc);font-size:13px;text-decoration:none">Open / Apply &nearr;</a>
+            <a href="${esc(j.apply_url)}" target="_blank" rel="noopener" style="color:var(--acc);font-size:13px;text-decoration:none">${j.is_search_link === false ? 'Apply' : 'Search'} &nearr;</a>
             <button class="sm primary" style="flex:0 0 88px" onclick='trackJobAlert(${JSON.stringify(j.company)}, ${JSON.stringify(j.role)}, ${JSON.stringify(j.apply_url)})'>+ Track</button>
           </div>
         </div>`).join('') : '<div class="muted">No job alerts extracted yet — tap Refresh Mail above.</div>';

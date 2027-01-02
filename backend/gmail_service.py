@@ -111,112 +111,124 @@ async def _sync_gmail_via_apps_script(db: Database, settings: Settings, now_ts: 
     labels = ["MAIN", "SECOND"]
     processed = 0
     accounts_meta: list[dict[str, Any]] = []
+    fetched: list[tuple[str, dict[str, Any]]] = []
     try:
+        # Phase 1: Fetch all configured Apps Script endpoints before mutating existing DB rows
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
             for idx, url in enumerate(urls):
                 label = labels[idx] if idx < len(labels) else f"ACCT{idx + 1}"
                 res = await client.get(url)
                 res.raise_for_status()
-                data = res.json()
-                unread = int(data.get("unread") or 0)
-                ai = data.get("ai") or {}
-                ai_items = ai.get("items") or []
-                ai_t = int(ai.get("t") or data.get("t") or now_ts)
-                accounts_meta.append({
-                    "account": label,
-                    "unread": unread,
-                    "ai_sum": ai.get("sum") or "",
-                    "latest_from": data.get("from") or "",
-                    "latest_subj": data.get("subj") or "",
-                })
+                fetched.append((label, res.json()))
 
-                if ai_items:
-                    db.clear_apps_script_mail(label)
-                    seen_pairs: set[str] = set()
-                    for k, it in enumerate(ai_items[:5]):
-                        who = str(it.get("who") or "Sender").strip()
-                        gist = str(it.get("gist") or "").strip()
-                        dedupe_pair = f"{who.lower()}:{gist[:36].lower()}"
-                        if dedupe_pair in seen_pairs:
-                            continue
-                        seen_pairs.add(dedupe_pair)
-                        sec = is_security_mail(who, gist)
-                        urgent = sec or (k == 0)
-                        score = 10 if sec else (8 if k == 0 else 7)
-                        msg_id = f"gs:{label}:{ai_t}:{k}"
-                        item_summary = (
-                            f"Security alert: verify you requested this — {gist}"
-                            if sec
-                            else (gist or f"{unread} unread today")
-                        )
-                        db.upsert_mail_item(
-                            message_id=msg_id,
-                            thread_id=msg_id,
-                            account_label=label,
-                            sender=who,
-                            subject=gist[:90] or f"{unread} unread today",
-                            urgency_score=score,
-                            is_high_priority=urgent,
-                            summary=item_summary,
-                            received_at=ai_t,
-                            now_ts=now_ts,
-                        )
-                        processed += 1
-                        if sec:
-                            sec_key = f"gs_sec:{label}:{ai_t}:{k}"
-                            if db.mark_event_processed(sec_key, "gmail_security", sec_key, ttl_seconds=86400, now_ts=now_ts):
-                                db.enqueue_alert(
-                                    dedupe_key=sec_key,
-                                    kind="security",
-                                    priority=93,
-                                    mode="alert",
-                                    mood="surprised",
-                                    icon="mail_urgent",
-                                    title=clean_oled_text(f"SECURITY: {who}".upper()),
-                                    subtitle="CHECK PW RESET/OTP",
-                                    ttl_seconds=22,
-                                    now_ts=now_ts,
-                                )
-                    alert = ai.get("alert")
-                    if isinstance(alert, dict) and alert.get("who"):
-                        dedupe = f"gs_alert:{label}:{ai_t}"
-                        if db.mark_event_processed(dedupe, "gmail_script", dedupe, ttl_seconds=86400, now_ts=now_ts):
+        acked = set(db.get_setting("security_acks") or [])
+
+        # Phase 2: Prepare & atomically replace per-account rows in one transaction each
+        for label, data in fetched:
+            unread = int(data.get("unread") or 0)
+            ai = data.get("ai") or {}
+            ai_items = ai.get("items") or []
+            ai_t = int(ai.get("t") or data.get("t") or now_ts)
+            accounts_meta.append({
+                "account": label,
+                "unread": unread,
+                "ai_sum": ai.get("sum") or "",
+                "latest_from": data.get("from") or "",
+                "latest_subj": data.get("subj") or "",
+            })
+
+            batch_rows: list[dict[str, Any]] = []
+            if ai_items:
+                seen_pairs: set[str] = set()
+                for k, it in enumerate(ai_items[:5]):
+                    who = str(it.get("who") or "Sender").strip()
+                    gist = str(it.get("gist") or "").strip()
+                    dedupe_pair = f"{who.lower()}:{gist[:36].lower()}"
+                    if dedupe_pair in seen_pairs:
+                        continue
+                    seen_pairs.add(dedupe_pair)
+                    sec = is_security_mail(who, gist)
+                    ack_sig = f"{label}:{who.lower()}:{gist[:40].lower()}"
+                    is_acked = sec and (ack_sig in acked)
+                    urgent = (sec and not is_acked) or (k == 0 and not is_acked)
+                    score = 3 if is_acked else (10 if sec else (8 if k == 0 else 7))
+                    msg_id = f"gs:{label}:{ai_t}:{k}"
+                    item_summary = (
+                        f"Security alert: verify directly on site — {gist}" + (" (Confirmed by you)" if is_acked else "")
+                        if sec
+                        else (gist or f"{unread} unread today")
+                    )
+                    batch_rows.append({
+                        "message_id": msg_id,
+                        "thread_id": msg_id,
+                        "sender": who,
+                        "subject": gist[:90] or f"{unread} unread today",
+                        "urgency_score": score,
+                        "is_high_priority": urgent,
+                        "summary": item_summary,
+                        "received_at": ai_t,
+                    })
+                    if sec and not is_acked:
+                        sec_key = f"gs_sec:{label}:{ai_t}:{k}"
+                        if db.mark_event_processed(sec_key, "gmail_security", sec_key, ttl_seconds=86400, now_ts=now_ts):
                             db.enqueue_alert(
-                                dedupe_key=dedupe,
-                                kind="mail",
-                                priority=88,
+                                dedupe_key=sec_key,
+                                kind="security",
+                                priority=93,
                                 mode="alert",
                                 mood="surprised",
                                 icon="mail_urgent",
-                                title=clean_oled_text(f"{label}: {alert['who']}".upper()),
-                                subtitle=clean_oled_text(str(alert.get("gist") or "NEW IMPORTANT MAIL").upper()),
-                                ttl_seconds=18,
+                                title=clean_oled_text(f"SECURITY: {who}".upper()),
+                                subtitle="CHECK PW RESET/OTP",
+                                ttl_seconds=22,
                                 now_ts=now_ts,
                             )
-                elif unread > 0:
-                    db.clear_apps_script_mail(label)
-                    msg_t = int(data.get("t") or now_ts)
-                    from_str = str(data.get("from") or label)
-                    subj_str = str(data.get("subj") or f"{unread} unread today")
-                    sec = is_security_mail(from_str, subj_str, str(ai.get("sum") or ""))
-                    msg_id = f"gs:{label}:{msg_t}"
-                    db.upsert_mail_item(
-                        message_id=msg_id,
-                        thread_id=msg_id,
-                        account_label=label,
-                        sender=from_str,
-                        subject=subj_str,
-                        urgency_score=10 if sec else 5,
-                        is_high_priority=sec,
-                        summary=(
-                            f"Security alert: check if you requested this — {subj_str}"
-                            if sec
-                            else subj_str
-                        ),
-                        received_at=msg_t,
-                        now_ts=now_ts,
-                    )
-                    processed += 1
+                db.replace_apps_script_mail_batch(label, batch_rows, now_ts=now_ts)
+                processed += len(batch_rows)
+
+                alert = ai.get("alert")
+                if isinstance(alert, dict) and alert.get("who"):
+                    dedupe = f"gs_alert:{label}:{ai_t}"
+                    if db.mark_event_processed(dedupe, "gmail_script", dedupe, ttl_seconds=86400, now_ts=now_ts):
+                        db.enqueue_alert(
+                            dedupe_key=dedupe,
+                            kind="mail",
+                            priority=88,
+                            mode="alert",
+                            mood="surprised",
+                            icon="mail_urgent",
+                            title=clean_oled_text(f"{label}: {alert['who']}".upper()),
+                            subtitle=clean_oled_text(str(alert.get("gist") or "NEW IMPORTANT MAIL").upper()),
+                            ttl_seconds=18,
+                            now_ts=now_ts,
+                        )
+            elif unread > 0:
+                msg_t = int(data.get("t") or now_ts)
+                from_str = str(data.get("from") or label)
+                subj_str = str(data.get("subj") or f"{unread} unread today")
+                sec = is_security_mail(from_str, subj_str, str(ai.get("sum") or ""))
+                ack_sig = f"{label}:{from_str.lower()}:{subj_str[:40].lower()}"
+                is_acked = sec and (ack_sig in acked)
+                msg_id = f"gs:{label}:{msg_t}"
+                batch_rows.append({
+                    "message_id": msg_id,
+                    "thread_id": msg_id,
+                    "sender": from_str,
+                    "subject": subj_str,
+                    "urgency_score": 3 if is_acked else (10 if sec else 5),
+                    "is_high_priority": sec and not is_acked,
+                    "summary": (
+                        f"Security alert: verify directly on site — {subj_str}" + (" (Confirmed by you)" if is_acked else "")
+                        if sec
+                        else subj_str
+                    ),
+                    "received_at": msg_t,
+                })
+                db.replace_apps_script_mail_batch(label, batch_rows, now_ts=now_ts)
+                processed += 1
+            else:
+                # 0 unread reported cleanly by Apps Script -> clear stale rows atomically
+                db.replace_apps_script_mail_batch(label, [], now_ts=now_ts)
 
         recent_mails = db.list_mail_items(limit=8)
         mail_ai = await summarize_inbox_with_ai(accounts_meta, recent_mails, settings)

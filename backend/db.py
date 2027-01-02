@@ -943,6 +943,73 @@ class Database:
         )
         self._cache_del("mail_items", "ready_drafts")
 
+    def replace_apps_script_mail_batch(
+        self, account_label: str, items: list[dict[str, Any]], now_ts: int | None = None
+    ) -> None:
+        """Atomically delete old Apps Script rows for an account and insert the new batch in one transaction."""
+        ts = now_ts or int(time.time())
+        with self._lock:
+            self._execute(
+                "DELETE FROM mail_items WHERE account_label = ? AND message_id LIKE 'gs:%'",
+                (account_label,),
+                commit=False,
+            )
+            for it in items:
+                self._execute(
+                    """
+                    INSERT INTO mail_items
+                        (message_id, thread_id, account_label, sender, subject, urgency_score,
+                         is_high_priority, summary, draft_id, draft_body, draft_status, received_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '', 'none', ?, ?)
+                    """,
+                    (
+                        it["message_id"],
+                        it["thread_id"],
+                        account_label,
+                        str(it["sender"])[:120],
+                        str(it["subject"])[:200],
+                        int(it["urgency_score"]),
+                        1 if it["is_high_priority"] else 0,
+                        str(it["summary"])[:500],
+                        int(it.get("received_at") or ts),
+                        ts,
+                    ),
+                    commit=False,
+                )
+            self._conn.commit()
+        self._cache_del("mail_items", "ready_drafts")
+        self._notify_change()
+
+    def acknowledge_mail_security(self, message_id: str, now_ts: int | None = None) -> dict[str, Any] | None:
+        """Mark a security / password reset email as confirmed by the user ("That was me")."""
+        ts = now_ts or int(time.time())
+        with self._lock:
+            row = _row_to_dict(self._execute("SELECT * FROM mail_items WHERE message_id = ?", (message_id,)))
+            if not row:
+                return None
+            new_sum = str(row.get("summary") or row.get("subject") or "")
+            if "(Confirmed by you)" not in new_sum:
+                new_sum = f"{new_sum} (Confirmed by you)".strip()
+            self._execute(
+                """
+                UPDATE mail_items
+                SET is_high_priority = 0, urgency_score = 3, summary = ?, updated_at = ?
+                WHERE message_id = ?
+                """,
+                (new_sum[:500], ts, message_id),
+                commit=False,
+            )
+            self._execute(
+                "UPDATE display_alerts SET dismissed_at = ? WHERE kind = 'security' AND dismissed_at IS NULL",
+                (ts,),
+                commit=False,
+            )
+            self._conn.commit()
+            updated = _row_to_dict(self._execute("SELECT * FROM mail_items WHERE message_id = ?", (message_id,)))
+        self._cache_del("mail_items", "alerts")
+        self._notify_change()
+        return updated
+
     def list_mail_items(self, limit: int = 15) -> list[dict[str, Any]]:
         with self._lock:
             cached = self._cache_get("mail_items")

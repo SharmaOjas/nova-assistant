@@ -269,6 +269,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         active_screen, screen_ttl = get_active_screen_override(db, now_ts)
         has_oauth = bool(settings.google_client_id and settings.google_client_secret and settings.google_refresh_token)
         return {
+            "timezone": settings.timezone,
             "local_time": local_time,
             "display": display,
             "screen_override": active_screen,
@@ -565,6 +566,19 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     @app.post("/api/drafts/{message_id}/dismiss", dependencies=[Depends(require_nova_key)])
     def dismiss_draft(message_id: str) -> dict[str, Any]:
         return {"dismissed": db.dismiss_draft(message_id)}
+
+    @app.post("/api/mail/{message_id:path}/ack", dependencies=[Depends(require_nova_key)])
+    def ack_security_mail(message_id: str) -> dict[str, Any]:
+        now_ts = int(time.time())
+        row = db.acknowledge_mail_security(message_id, now_ts=now_ts)
+        if not row:
+            raise HTTPException(status_code=404, detail="Mail item not found")
+        acks = list(db.get_setting("security_acks") or [])
+        sig = f"{row['account_label']}:{row['sender'].lower()}:{row['subject'][:40].lower()}"
+        if sig not in acks:
+            acks.append(sig)
+            db.set_setting("security_acks", acks[-40:], now_ts)
+        return {"item": row, "display": compute_display_state(db, settings, now_ts)}
 
     @app.post("/api/health", dependencies=[Depends(require_nova_key)])
     def sync_health(body: HealthSyncRequest) -> dict[str, Any]:

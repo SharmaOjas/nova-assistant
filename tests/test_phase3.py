@@ -349,3 +349,127 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
         r2 = asyncio.run(run_stock_alerts(db, settings, now_ts=market_ts + 300))
         assert r2["alerts"] == 0
     db.close()
+
+
+
+def test_security_ack_atomic_sync_hallucination_guard_and_ist_midnight(tmp_path):
+    from backend.gmail_service import _sync_gmail_via_apps_script
+    from backend.llm import generate_bedside_brief
+
+    settings = make_settings(
+        tmp_path,
+        google_calendar_script_url="https://script.example/main",
+        llm_api_key="gsk_fake_key",
+    )
+    app = create_app(settings)
+    hdr = {"X-Nova-Key": "test-secret-key"}
+    tz = ZoneInfo("Asia/Kolkata")
+
+    with TestClient(app) as client:
+        # 1. Privacy check: /api/state and /api/internships MUST reject unauthenticated requests
+        assert client.get("/api/state").status_code == 401
+        assert client.get("/api/internships").status_code == 401
+        assert client.post("/api/internships", json={"company": "X", "role": "Y"}).status_code == 401
+
+        # 2. Seed existing mail, then simulate failed Apps Script fetch -> inbox must NOT become blank
+        db: Database = app.state.db
+        now_ts = int(datetime(2027, 1, 3, 1, 15, 0, tzinfo=tz).timestamp())  # 01:15 AM IST (19:45 UTC prev day!)
+        db.upsert_mail_item(
+            "gs:MAIN:1:0", "gs:MAIN:1:0", "MAIN", "Indeed", "Data Science",
+            8, True, "Data Science Intern", received_at=now_ts, now_ts=now_ts,
+        )
+
+        class FailingClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def get(self, url, **kw):
+                raise RuntimeError("network timeout")
+
+        with patch("backend.gmail_service.httpx.AsyncClient", FailingClient):
+            res_fail = asyncio.run(_sync_gmail_via_apps_script(db, settings, now_ts))
+            assert res_fail["status"] == "error"
+            assert len(db.list_mail_items()) == 1  # untouched!
+
+        # 3. Successful sync replaces stale rows atomically, dedupes Indeed, separates Indeed vs hirist, flags hirist
+        class OkResp:
+            def raise_for_status(self): pass
+            def json(self):
+                return {
+                    "unread": 3,
+                    "ai": {
+                        "t": now_ts,
+                        "sum": "1 internship alert, 1 password reset",
+                        "items": [
+                            {"who": "Indeed", "gist": "Data Science Intern at Optimspace (Remote)"},
+                            {"who": "Indeed", "gist": "Data Science Intern at Optimspace (Remote)"},
+                            {"who": "hirist.com", "gist": "Password reset request"},
+                        ],
+                    },
+                }
+
+        class OkClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def get(self, url, **kw):
+                return OkResp()
+
+        with patch("backend.gmail_service.httpx.AsyncClient", OkClient), patch(
+            "backend.gmail_service.summarize_inbox_with_ai",
+            new=AsyncMock(return_value={"oled_title": "2 IMPORTANT", "oled_sub": "SECURITY & INTERN", "summary": "Indeed and hirist items."}),
+        ), patch("backend.gmail_service.extract_job_alerts_with_ai", new=AsyncMock(return_value=[])):
+            res_ok = asyncio.run(_sync_gmail_via_apps_script(db, settings, now_ts))
+            assert res_ok["processed"] == 2
+            items = db.list_mail_items()
+            by_sender = {m["sender"]: m for m in items}
+            assert len(items) == 2
+            assert by_sender["Indeed"]["summary"] != by_sender["hirist.com"]["summary"]
+            assert by_sender["hirist.com"]["is_high_priority"] == 1
+            hirist_id = by_sender["hirist.com"]["message_id"]
+
+        # 4. "That was me" acknowledges hirist password reset & persists across subsequent syncs
+        ack_res = client.post(f"/api/mail/{hirist_id}/ack", headers=hdr)
+        assert ack_res.status_code == 200
+        assert ack_res.json()["item"]["is_high_priority"] == 0
+        with patch("backend.gmail_service.httpx.AsyncClient", OkClient), patch(
+            "backend.gmail_service.summarize_inbox_with_ai",
+            new=AsyncMock(return_value={"oled_title": "1 INTERN", "oled_sub": "OPTIMSPACE", "summary": "Indeed intern alert."}),
+        ), patch("backend.gmail_service.extract_job_alerts_with_ai", new=AsyncMock(return_value=[])):
+            asyncio.run(_sync_gmail_via_apps_script(db, settings, now_ts + 60))
+            by_sender2 = {m["sender"]: m for m in db.list_mail_items()}
+            assert by_sender2["hirist.com"]["is_high_priority"] == 0
+
+        # 5. Programmatic hallucination guard rejects invented entity ("GhostCompany") from LLM brief
+        with patch(
+            "backend.llm._chat_json",
+            new=AsyncMock(return_value={
+                "top_3": ["Apply to GhostCompany immediately"],
+                "summary": "You got an offer from GhostCompany today.",
+                "oled_title": "GHOST",
+                "oled_subtitle": "CHECK",
+            }),
+        ):
+            guarded = asyncio.run(generate_bedside_brief(
+                weather={"temp_c": 26, "condition": "Clear"},
+                next_event=None,
+                mail_items=db.list_mail_items(),
+                tasks=[],
+                ai_stocks=None,
+                settings=settings,
+                mail_ai={"summary": "Indeed intern alert."},
+                internships=[],
+            ))
+            assert "GhostCompany" not in guarded["summary"]
+            assert all("GhostCompany" not in x for x in guarded["top_3"])
+
+        # 6. IST midnight-to-05:30AM check + Internship Tracker CRUD & Top-3 integration
+        vp = client.post("/api/internships", json={
+            "company": "Vproteomics", "role": "Bioinformatics Intern",
+            "status": "applied", "follow_up_date": "2027-01-04",
+        }, headers=hdr)
+        assert vp.status_code == 200
+        assert vp.json()["item"]["company"] == "Vproteomics"
+        st = client.get("/api/state", headers=hdr).json()
+        assert st["timezone"] == "Asia/Kolkata"
+        assert any(i["company"] == "Vproteomics" for i in st["internships"])
