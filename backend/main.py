@@ -27,7 +27,7 @@ from backend.capture_service import handle_capture
 from backend.config import Settings, get_settings
 from backend.db import Database
 from backend.gmail_service import scan_sent_followups, sync_gmail_triage
-from backend.llm import generate_bedside_brief
+from backend.llm import generate_bedside_brief, get_last_llm_error
 from backend.radar_service import fetch_nearby_flights
 from backend.scheduler import create_scheduler, hydrate_and_recover
 from backend.state_machine import (
@@ -272,6 +272,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "radar": db.get_setting("latest_radar"),
             "capabilities": {
                 "llm": bool(settings.effective_llm_key),
+                "llm_provider": settings.effective_llm_provider if settings.effective_llm_key else "",
+                "llm_error": get_last_llm_error(),
                 "gmail_oauth": has_oauth,
                 "apps_script": bool(settings.google_calendar_script_url),
                 "stocks": bool(settings.stock_watchlist.strip()),

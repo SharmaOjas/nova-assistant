@@ -81,6 +81,13 @@ CAPTURE_TOOLS = [
 ]
 
 
+_LAST_LLM_ERROR: str = ""
+
+
+def get_last_llm_error() -> str:
+    return _LAST_LLM_ERROR
+
+
 def _default_model(provider: str, settings: Settings) -> str:
     if settings.llm_model:
         return settings.llm_model
@@ -98,50 +105,57 @@ def _openai_endpoint(provider: str) -> str:
 
 
 async def _chat_json(system: str, user: str, settings: Settings) -> dict[str, Any]:
+    global _LAST_LLM_ERROR
     key = settings.effective_llm_key
     provider = settings.effective_llm_provider
     model = _default_model(provider, settings)
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        if provider == "gemini":
-            last_exc: Exception | None = None
-            for gmodel in list(dict.fromkeys([model, "gemini-2.0-flash", "gemini-flash-latest"])):
-                try:
-                    res = await client.post(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/{gmodel}:generateContent",
-                        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                        json={
-                            "systemInstruction": {"parts": [{"text": system}]},
-                            "contents": [{"role": "user", "parts": [{"text": user}]}],
-                            "generationConfig": {"responseMimeType": "application/json"},
-                        },
-                    )
-                    res.raise_for_status()
-                    text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
-                    return json.loads(text)
-                except Exception as exc:
-                    last_exc = exc
-            assert last_exc is not None
-            raise last_exc
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            if provider == "gemini":
+                last_exc: Exception | None = None
+                for gmodel in list(dict.fromkeys([model, "gemini-2.0-flash", "gemini-flash-latest"])):
+                    try:
+                        res = await client.post(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{gmodel}:generateContent",
+                            headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                            json={
+                                "systemInstruction": {"parts": [{"text": system}]},
+                                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                                "generationConfig": {"responseMimeType": "application/json"},
+                            },
+                        )
+                        res.raise_for_status()
+                        text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+                        _LAST_LLM_ERROR = ""
+                        return json.loads(text)
+                    except Exception as exc:
+                        last_exc = exc
+                assert last_exc is not None
+                raise last_exc
 
-        res = await client.post(
-            _openai_endpoint(provider),
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json={
-                "model": model,
-                "response_format": {"type": "json_object"},
-                "temperature": 0.2,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            },
-        )
-        res.raise_for_status()
-        content = res.json()["choices"][0]["message"]["content"].strip()
-        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-        return json.loads(content)
+            res = await client.post(
+                _openai_endpoint(provider),
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.2,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                },
+            )
+            res.raise_for_status()
+            content = res.json()["choices"][0]["message"]["content"].strip()
+            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+            _LAST_LLM_ERROR = ""
+            return json.loads(content)
+    except Exception as exc:
+        _LAST_LLM_ERROR = f"{provider}/{model}: {type(exc).__name__} {str(exc)[:120]}"
+        raise
 
 
 async def score_incoming_email(
@@ -487,23 +501,36 @@ async def summarize_inbox_with_ai(
 ) -> dict[str, Any]:
     """Turn raw subjects/senders across Main & Second into one plain-English summary."""
     total_unread = sum(int(a.get("unread") or 0) for a in accounts_meta)
+    acct_notes = [
+        f"{a['account']}: {str(a['ai_sum']).strip()}"
+        for a in accounts_meta
+        if str(a.get("ai_sum") or "").strip()
+    ]
     important = [m for m in mail_items if m.get("is_high_priority")]
-    notes = [str(a.get("ai_sum") or "").strip() for a in accounts_meta if a.get("ai_sum")]
     senders = list(dict.fromkeys(
         str(m.get("sender") or "").split("<")[0].strip() for m in mail_items if m.get("sender")
     ))[:3]
 
-    if important:
+    # Prefer Apps Script's real AI summary when available over raw clipped subjects
+    first_real_note = next(
+        (str(a.get("ai_sum")).strip() for a in accounts_meta if str(a.get("ai_sum") or "").strip() and "no urgent" not in str(a.get("ai_sum")).lower()),
+        "",
+    )
+    if first_real_note:
+        fb_title = clean_oled_text(f"{total_unread or len(important) or 1} MAIL SUMMARY")
+        fb_sub = clean_oled_text(first_real_note.replace("opening", "").replace("  ", " ").upper())
+        fb_sum = ". ".join(acct_notes) + "."
+    elif important:
         top = important[0]
-        who = str(top.get("sender") or "Mail").split("<")[0].strip()[:14]
+        who = str(top.get("sender") or "Mail").split("<")[0].strip()[:12]
         fb_title = clean_oled_text(f"{len(important)} IMPORTANT MAIL")
-        fb_sub = clean_oled_text(f"{who}: {top.get('subject', '')}".upper())
-        fb_sum = " ".join(filter(None, notes)) or f"Important email from {who}: {top.get('subject', '')}."
+        fb_sub = clean_oled_text(f"{who}: {top.get('summary') or top.get('subject', '')}".upper())
+        fb_sum = ". ".join(acct_notes) or f"Important email from {who}: {top.get('subject', '')}."
     elif total_unread > 0 or mail_items:
         cnt = total_unread or len(mail_items)
         fb_title = clean_oled_text(f"{cnt} MAIL · ALL QUIET")
         fb_sub = clean_oled_text(("FROM " + ", ".join(senders)).upper() if senders else "NO URGENT REPLIES")
-        fb_sum = " | ".join(notes) if notes else (
+        fb_sum = ". ".join(acct_notes) if acct_notes else (
             f"{cnt} unread today ({', '.join(senders)}). Nothing urgent needs a reply."
         )
     else:
