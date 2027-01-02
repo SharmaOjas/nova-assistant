@@ -34,10 +34,12 @@ async def run_daily_briefing(
     brief = await generate_bedside_brief(
         weather=db.get_setting("latest_weather"),
         next_event=db.get_next_calendar_event(ts),
-        mail_items=db.list_mail_items(limit=6),
+        mail_items=db.list_mail_items(limit=8),
         tasks=db.list_captured_items(limit=10),
         ai_stocks=(db.get_setting("stock_quotes") or {}).get("ai_digest"),
         settings=settings,
+        mail_ai=db.get_setting("mail_ai_digest"),
+        internships=db.list_internships(limit=15),
     )
     brief["updated_at"] = ts
     brief["slot"] = slot

@@ -71,19 +71,20 @@ def _vertical_label(rate_fpm: int) -> str:
     return "CRUISING"
 
 
-def _approach_hint(lat: float, lon: float, hdg: float, rate_fpm: int, route: str = "") -> str:
+def _approach_hint(lat: float, lon: float, hdg: float, rate_fpm: int, route: str = "", oled: bool = False) -> str:
     brg_from_apt = _bearing_deg(VABB_CENTER[0], VABB_CENTER[1], lat, lon)
     brg_to_apt = (brg_from_apt + 180.0) % 360.0
     diff = abs((hdg - brg_to_apt + 180.0) % 360.0 - 180.0)
-    card = _cardinal(brg_from_apt)
-    prefix = f"{route} " if route else ""
+    pos_card = _cardinal(brg_from_apt)
+    hdg_card = _cardinal(hdg)
+    prefix = f"{route} · " if (route and not oled) else (f"{route} " if route else "")
     if rate_fpm <= -220 and diff <= 65:
-        return f"{prefix}APPR FROM {card}"
+        return f"{prefix}APPR FROM {pos_card}" if oled else f"{prefix}Approaching from {pos_card}"
     if rate_fpm >= 220:
-        return f"{prefix}CLIMB TO {_cardinal(hdg)}"
+        return f"{prefix}CLIMB TO {hdg_card}" if oled else f"{prefix}Heading {hdg_card} · Climbing ({pos_card} of you)"
     if rate_fpm <= -220:
-        return f"{prefix}DESC NEAR {card}"
-    return f"{prefix}FLY {_cardinal(hdg)} ({card})"
+        return f"{prefix}DESC {pos_card} OF YOU" if oled else f"{prefix}Heading {hdg_card} · Descending ({pos_card} of you)"
+    return f"HDG {hdg_card} ({pos_card} OF YOU)" if oled else f"{prefix}Heading {hdg_card} · {pos_card} of you"
 
 
 def _build_oled_map(
@@ -330,7 +331,10 @@ async def fetch_nearby_flights(db: Database, settings: Settings, force: bool = F
         p["type_label"] = human_aircraft(str(p.get("type", "?")))
         p["vert"] = _vertical_label(int(p.get("rate_fpm", 0)))
         p["hint"] = _approach_hint(
-            float(p["lat"]), float(p["lon"]), float(p.get("hdg", 0)), int(p.get("rate_fpm", 0)), str(p.get("route", ""))
+            float(p["lat"]), float(p["lon"]), float(p.get("hdg", 0)), int(p.get("rate_fpm", 0)), str(p.get("route", "")), oled=False
+        )
+        p["oled_hint"] = _approach_hint(
+            float(p["lat"]), float(p["lon"]), float(p.get("hdg", 0)), int(p.get("rate_fpm", 0)), str(p.get("route", "")), oled=True
         )
 
     oled_map = _build_oled_map(lat, lon, planes)

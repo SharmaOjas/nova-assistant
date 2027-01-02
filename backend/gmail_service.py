@@ -14,7 +14,13 @@ import httpx
 
 from backend.config import Settings
 from backend.db import Database
-from backend.llm import analyze_sent_followup, score_incoming_email, summarize_inbox_with_ai
+from backend.llm import (
+    analyze_sent_followup,
+    extract_job_alerts_with_ai,
+    is_security_mail,
+    score_incoming_email,
+    summarize_inbox_with_ai,
+)
 from backend.state_machine import clean_oled_text
 
 GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -125,23 +131,52 @@ async def _sync_gmail_via_apps_script(db: Database, settings: Settings, now_ts: 
                 })
 
                 if ai_items:
-                    for k, it in enumerate(ai_items[:3]):
-                        who = str(it.get("who") or "Sender")
-                        gist = str(it.get("gist") or "")
+                    db.clear_apps_script_mail(label)
+                    seen_pairs: set[str] = set()
+                    for k, it in enumerate(ai_items[:5]):
+                        who = str(it.get("who") or "Sender").strip()
+                        gist = str(it.get("gist") or "").strip()
+                        dedupe_pair = f"{who.lower()}:{gist[:36].lower()}"
+                        if dedupe_pair in seen_pairs:
+                            continue
+                        seen_pairs.add(dedupe_pair)
+                        sec = is_security_mail(who, gist)
+                        urgent = sec or (k == 0)
+                        score = 10 if sec else (8 if k == 0 else 7)
                         msg_id = f"gs:{label}:{ai_t}:{k}"
+                        item_summary = (
+                            f"Security alert: verify you requested this — {gist}"
+                            if sec
+                            else (gist or f"{unread} unread today")
+                        )
                         db.upsert_mail_item(
                             message_id=msg_id,
                             thread_id=msg_id,
                             account_label=label,
                             sender=who,
                             subject=gist[:90] or f"{unread} unread today",
-                            urgency_score=8 if k == 0 else 7,
-                            is_high_priority=(k == 0),
-                            summary=str(ai.get("sum") or gist),
+                            urgency_score=score,
+                            is_high_priority=urgent,
+                            summary=item_summary,
                             received_at=ai_t,
                             now_ts=now_ts,
                         )
                         processed += 1
+                        if sec:
+                            sec_key = f"gs_sec:{label}:{ai_t}:{k}"
+                            if db.mark_event_processed(sec_key, "gmail_security", sec_key, ttl_seconds=86400, now_ts=now_ts):
+                                db.enqueue_alert(
+                                    dedupe_key=sec_key,
+                                    kind="security",
+                                    priority=93,
+                                    mode="alert",
+                                    mood="surprised",
+                                    icon="mail_urgent",
+                                    title=clean_oled_text(f"SECURITY: {who}".upper()),
+                                    subtitle="CHECK PW RESET/OTP",
+                                    ttl_seconds=22,
+                                    now_ts=now_ts,
+                                )
                     alert = ai.get("alert")
                     if isinstance(alert, dict) and alert.get("who"):
                         dedupe = f"gs_alert:{label}:{ai_t}"
@@ -159,25 +194,36 @@ async def _sync_gmail_via_apps_script(db: Database, settings: Settings, now_ts: 
                                 now_ts=now_ts,
                             )
                 elif unread > 0:
+                    db.clear_apps_script_mail(label)
                     msg_t = int(data.get("t") or now_ts)
+                    from_str = str(data.get("from") or label)
+                    subj_str = str(data.get("subj") or f"{unread} unread today")
+                    sec = is_security_mail(from_str, subj_str, str(ai.get("sum") or ""))
                     msg_id = f"gs:{label}:{msg_t}"
                     db.upsert_mail_item(
                         message_id=msg_id,
                         thread_id=msg_id,
                         account_label=label,
-                        sender=str(data.get("from") or label),
-                        subject=str(data.get("subj") or f"{unread} unread today"),
-                        urgency_score=5,
-                        is_high_priority=False,
-                        summary=str(ai.get("sum") or f"{unread} unread emails today"),
+                        sender=from_str,
+                        subject=subj_str,
+                        urgency_score=10 if sec else 5,
+                        is_high_priority=sec,
+                        summary=(
+                            f"Security alert: check if you requested this — {subj_str}"
+                            if sec
+                            else subj_str
+                        ),
                         received_at=msg_t,
                         now_ts=now_ts,
                     )
                     processed += 1
 
-        mail_ai = await summarize_inbox_with_ai(accounts_meta, db.list_mail_items(limit=6), settings)
+        recent_mails = db.list_mail_items(limit=8)
+        mail_ai = await summarize_inbox_with_ai(accounts_meta, recent_mails, settings)
         mail_ai["updated_at"] = now_ts
         db.set_setting("mail_ai_digest", mail_ai, now_ts)
+        job_alerts = await extract_job_alerts_with_ai(recent_mails, settings)
+        db.set_setting("job_alerts", {"items": job_alerts, "updated_at": now_ts}, now_ts)
         db.record_job_run("gmail_sync", "ok", None, now_ts + settings.gmail_sync_interval_minutes * 60, now_ts)
         return {"status": "ok", "source": "apps_script", "processed": processed, "drafts_created": 0, "mail_ai": mail_ai}
     except Exception as exc:

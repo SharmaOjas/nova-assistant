@@ -136,7 +136,7 @@ function nextEvent() {
       if (!best || ev.getStartTime() < best.getStartTime()) best = ev;
     }
   }
-  return best && { title: clean(best.getTitle() || 'Event', 40), start: secs(best.getStartTime()), end: secs(best.getEndTime()) };
+  return best && { title: clean(best.getTitle() || 'Event', 120), start: secs(best.getStartTime()), end: secs(best.getEndTime()) };
 }
 
 function midnight() {  // start of today, India time

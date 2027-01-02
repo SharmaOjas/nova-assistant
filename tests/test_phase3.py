@@ -278,7 +278,7 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
     assert human_aircraft("A20N") == "A320"
     sample_planes = [{
         "call": "AIC642", "lat": 19.092, "lon": 72.95, "hdg": 270,
-        "type_label": "B737", "vert": "DESCENDING", "hint": "APPROACH FROM E",
+        "type_label": "B737", "vert": "DESCENDING", "hint": "Approaching from E", "oled_hint": "APPR FROM E",
     }]
     rmap = _build_oled_map(settings.home_lat, settings.home_lon, sample_planes)
     assert len(rmap["home"]) == 2 and len(rmap["planes"]) == 1
@@ -288,7 +288,26 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
     assert rdisp["mode"] == "radar"
     assert rdisp["icon"].startswith("rmap:")
     assert "B737" in rdisp["title"] and "FT" not in rdisp["title"]
-    assert "APPROACH" in rdisp["subtitle"]
+    assert "APPR" in rdisp["subtitle"]
+
+    # Verify security mail detection, internship tracker CRUD, and Top-3 brief consistency
+    from backend.llm import generate_bedside_brief, is_security_mail
+    assert is_security_mail("hirist.com", "Password reset request") is True
+    db.add_internship(company="Optimspace", role="Data Science Intern", status="saved", deadline="2027-01-05", follow_up_date="2027-01-04", now_ts=market_ts)
+    ints = db.list_internships()
+    assert len(ints) == 1 and ints[0]["company"] == "Optimspace"
+    brief = asyncio.run(generate_bedside_brief(
+        weather={"temp_c": 29, "condition": "Clear"},
+        next_event=None,
+        mail_items=[{"sender": "hirist.com", "subject": "Password reset OTP", "summary": "Password reset"}],
+        tasks=[],
+        ai_stocks=None,
+        settings=settings,
+        mail_ai={"summary": "1 security alert on hirist."},
+        internships=ints,
+    ))
+    assert "password reset" in brief["top_3"][0].lower()
+    assert any("Optimspace" in x for x in brief["top_3"])
 
     # Verify PDF entry rules trigger deduplicated OLED alert (breakout >= entry AND LT ceiling cross)
     db.set_setting("stock_entry_rules", [

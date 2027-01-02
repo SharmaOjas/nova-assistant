@@ -152,6 +152,21 @@ SCHEMA_STATEMENTS = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_signal_created ON signal_logs(created_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS internships (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company TEXT NOT NULL,
+        role TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'saved',
+        deadline TEXT NOT NULL DEFAULT '',
+        follow_up_date TEXT NOT NULL DEFAULT '',
+        apply_url TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_intern_deadline ON internships(deadline ASC, updated_at DESC)",
 ]
 
 
@@ -919,6 +934,15 @@ class Database:
         self._cache_del("mail_items", "ready_drafts")
         self._notify_change()
 
+    def clear_apps_script_mail(self, account_label: str) -> None:
+        """Replace older Apps Script digest rows for an account so duplicates/stale emails do not pile up."""
+        self._execute(
+            "DELETE FROM mail_items WHERE account_label = ? AND message_id LIKE 'gs:%'",
+            (account_label,),
+            commit=True,
+        )
+        self._cache_del("mail_items", "ready_drafts")
+
     def list_mail_items(self, limit: int = 15) -> list[dict[str, Any]]:
         with self._lock:
             cached = self._cache_get("mail_items")
@@ -1087,3 +1111,79 @@ class Database:
             self._cache_del("captured_items")
             updated = _row_to_dict(self._execute("SELECT * FROM captured_items WHERE id = ?", (item_id,)))
             return self._decode_captured(updated) if updated else None
+
+    # ---- Internship & Application Tracker ----
+
+    def list_internships(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            cached = self._cache_get("internships")
+            if cached is not self._MISS:
+                return list(cached[:limit])
+            cur = self._execute(
+                """
+                SELECT * FROM internships
+                ORDER BY
+                    CASE WHEN status IN ('rejected','archived') THEN 1 ELSE 0 END ASC,
+                    CASE WHEN deadline = '' THEN '9999-12-31' ELSE deadline END ASC,
+                    updated_at DESC
+                LIMIT 60
+                """
+            )
+            rows = self._cache_set("internships", _rows_to_dicts(cur))
+            return list(rows[:limit])
+
+    def add_internship(
+        self,
+        company: str,
+        role: str,
+        status: str = "saved",
+        deadline: str = "",
+        follow_up_date: str = "",
+        apply_url: str = "",
+        notes: str = "",
+        now_ts: int | None = None,
+    ) -> dict[str, Any]:
+        ts = now_ts or int(time.time())
+        with self._lock:
+            cur = self._execute(
+                """
+                INSERT INTO internships (company, role, status, deadline, follow_up_date, apply_url, notes, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    company.strip()[:80],
+                    role.strip()[:120],
+                    status.strip().lower()[:20],
+                    deadline.strip()[:20],
+                    follow_up_date.strip()[:20],
+                    apply_url.strip()[:300],
+                    notes.strip()[:300],
+                    ts,
+                    ts,
+                ),
+                commit=True,
+            )
+            row = _row_to_dict(self._execute("SELECT * FROM internships WHERE id = ?", (cur.lastrowid,)))
+            assert row is not None
+            self._cache_del("internships")
+            return row
+
+    def update_internship(self, item_id: int, fields: dict[str, Any], now_ts: int | None = None) -> dict[str, Any] | None:
+        ts = now_ts or int(time.time())
+        allowed = {"company", "role", "status", "deadline", "follow_up_date", "apply_url", "notes"}
+        updates = [(k, str(v).strip()) for k, v in fields.items() if k in allowed and v is not None]
+        if not updates:
+            return None
+        with self._lock:
+            set_sql = ", ".join(f"{k} = ?" for k, _ in updates) + ", updated_at = ?"
+            params = tuple(v for _, v in updates) + (ts, item_id)
+            self._execute(f"UPDATE internships SET {set_sql} WHERE id = ?", params, commit=True)
+            row = _row_to_dict(self._execute("SELECT * FROM internships WHERE id = ?", (item_id,)))
+            self._cache_del("internships")
+            return row
+
+    def delete_internship(self, item_id: int) -> bool:
+        cur = self._execute("DELETE FROM internships WHERE id = ?", (item_id,), commit=True)
+        if cur.rowcount > 0:
+            self._cache_del("internships")
+        return cur.rowcount > 0

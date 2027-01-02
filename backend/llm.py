@@ -198,17 +198,33 @@ async def _chat_json(system: str, user: str, settings: Settings) -> dict[str, An
         raise
 
 
+SECURITY_KEYWORDS = (
+    "password reset", "reset password", "reset your password", "otp",
+    "verification code", "login attempt", "security alert", "unauthorized", "2fa",
+)
+
+
+def is_security_mail(sender: str, subject: str, body: str = "") -> bool:
+    blob = f"{sender} {subject} {body}".lower()
+    return any(k in blob for k in SECURITY_KEYWORDS)
+
+
 async def score_incoming_email(
     sender: str, subject: str, body: str, settings: Settings
 ) -> dict[str, Any]:
+    sec = is_security_mail(sender, subject, body)
     if not settings.effective_llm_key:
         # Deterministic fallback when no LLM key is configured
         return {
-            "urgency_score": 5,
-            "is_high_priority": False,
-            "short_title": clean_oled_text(sender.split("<")[0] or "MAIL"),
-            "short_subtitle": clean_oled_text(subject or "NEW EMAIL"),
-            "summary": f"{sender}: {subject}"[:240],
+            "urgency_score": 10 if sec else 5,
+            "is_high_priority": sec,
+            "short_title": clean_oled_text("SECURITY ALERT" if sec else (sender.split("<")[0] or "MAIL")),
+            "short_subtitle": clean_oled_text(f"CHECK {sender.split('<')[0]}" if sec else (subject or "NEW EMAIL")),
+            "summary": (
+                f"Security alert ({sender}): check if you requested this — {subject}"[:240]
+                if sec
+                else f"{sender}: {subject}"[:240]
+            ),
             "needs_reply": False,
             "draft_reply": "",
         }
@@ -493,45 +509,170 @@ async def generate_bedside_brief(
     tasks: list[dict[str, Any]],
     ai_stocks: dict[str, Any] | None,
     settings: Settings,
+    mail_ai: dict[str, Any] | None = None,
+    internships: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build a short warm bedside/daily check-in note from all active signals."""
-    open_tasks = [t["title"] for t in tasks if t.get("status") == "open"][:3]
+    """Build consistent Top-3 ranked briefing + 2-sentence summary using the exact same mail/stock/tracker data."""
+    open_tasks = [t["title"] for t in tasks if t.get("status") == "open"][:4]
+    sec_mails = [m for m in mail_items if is_security_mail(str(m.get("sender", "")), str(m.get("subject", "")), str(m.get("summary", "")))]
+    active_ints = [i for i in (internships or []) if i.get("status") not in ("rejected", "archived")]
+
+    # Deterministic ranked Top 3 by urgency/deadline
+    top_3: list[str] = []
+    for sm in sec_mails[:1]:
+        who = str(sm.get("sender") or "Account").split("<")[0].strip()
+        top_3.append(f"Verify {who} password reset / security alert")
+    for it in sorted(active_ints, key=lambda x: x.get("deadline") or x.get("follow_up_date") or "9999-12-31"):
+        dl = it.get("deadline") or it.get("follow_up_date")
+        if dl:
+            top_3.append(f"{it['company']} ({it['role']}) — due {dl}")
+        if len(top_3) >= 3:
+            break
+    if len(top_3) < 3 and next_event:
+        top_3.append(f"Calendar: {next_event['title']}")
+    for t in open_tasks:
+        if len(top_3) >= 3:
+            break
+        top_3.append(f"Task: {t}")
+    if not top_3:
+        top_3 = ["No urgent deadlines — inbox and calendar are clear"]
+
     w_txt = f"{weather.get('temp_c')}C {weather.get('condition')}" if isinstance(weather, dict) and weather.get("temp_c") is not None else "Clear"
-    stock_line = (ai_stocks or {}).get("oled_headline") or "Markets quiet"
+    stock_line = (ai_stocks or {}).get("oled_headline") or "Markets steady"
+    inbox_sum = (mail_ai or {}).get("summary") or f"{len(mail_items)} recent inbox items."
     fallback_msg = (
-        f"Outside: {w_txt}. "
-        + (f"Next up: {next_event['title']}. " if next_event else "Calendar is open. ")
-        + (f"Pending: {', '.join(open_tasks)}. " if open_tasks else "No pending tasks. ")
-        + (f"Stocks: {stock_line}." if ai_stocks else "")
+        f"Outside: {w_txt}. {inbox_sum} "
+        + (f"Next up: {next_event['title']}." if next_event else "")
     ).strip()
 
     oled_t = clean_oled_text(f"{w_txt.upper()}" if len(w_txt) <= 21 else "BEDSIDE BRIEF")
-    oled_s = clean_oled_text(f"{len(open_tasks)} TASK · {stock_line}" if open_tasks else stock_line)
+    oled_s = clean_oled_text("CHECK SECURITY MAIL" if sec_mails else (f"{len(open_tasks)} TASK · {stock_line}" if open_tasks else stock_line))
 
     if not settings.effective_llm_key:
-        return {"summary": fallback_msg, "oled_title": oled_t, "oled_subtitle": oled_s}
+        return {"top_3": top_3[:3], "summary": fallback_msg, "oled_title": oled_t, "oled_subtitle": oled_s}
 
     context = {
-        "weather": weather,
+        "weather": w_txt,
+        "security_alerts": [f"{m.get('sender')}: {m.get('subject')}" for m in sec_mails],
+        "inbox_summary_exact": inbox_sum,
+        "inbox_items": [
+            {"from": str(m.get("sender", "")).split("<")[0].strip(), "gist": m.get("summary") or m.get("subject")}
+            for m in mail_items[:5]
+        ],
         "next_event": next_event["title"] if next_event else None,
-        "unread_mail_subjects": [m["subject"] for m in mail_items[:3]],
         "open_tasks": open_tasks,
-        "stock_summary": (ai_stocks or {}).get("verdict"),
+        "internships_by_deadline": [
+            {"company": i["company"], "role": i["role"], "status": i["status"], "deadline": i.get("deadline"), "follow_up": i.get("follow_up_date")}
+            for i in active_ints[:4]
+        ],
+        "stock_summary": (ai_stocks or {}).get("oled_headline"),
     }
     system = (
-        "You are Nova, a warm bedside & desk companion.\n"
-        "Give a calm 2-sentence daily brief combining weather, open tasks, inbox, and market mood (no raw number dumps).\n"
-        "Return JSON with exact keys: summary (2 sentences), oled_title (<=21 ASCII chars uppercase), oled_subtitle (<=21 ASCII chars uppercase)."
+        "You are Nova, a warm, strictly factual desk & bedside companion.\n"
+        "CRITICAL: ONLY mention companies, emails, tasks, or events explicitly present in the JSON context. NEVER invent or remember old ones.\n"
+        "If security_alerts is non-empty, make it #1 in top_3 and advise verifying it wasn't unauthorized.\n"
+        "Return exact JSON:\n"
+        "- top_3: array of up to 3 short action strings ranked by deadline/urgency\n"
+        "- summary: 2 clear sentences matching inbox_summary_exact, weather, and deadlines\n"
+        "- oled_title: <=21 ASCII chars uppercase\n"
+        "- oled_subtitle: <=21 ASCII chars uppercase"
     )
     try:
         raw = await _chat_json(system, json.dumps(context, default=str), settings)
+        ai_top = raw.get("top_3")
+        final_top = [str(x).strip()[:120] for x in ai_top[:3] if str(x).strip()] if isinstance(ai_top, list) and ai_top else top_3[:3]
         return {
-            "summary": str(raw.get("summary") or fallback_msg).strip()[:360],
+            "top_3": final_top,
+            "summary": str(raw.get("summary") or fallback_msg).strip()[:380],
             "oled_title": clean_oled_text(str(raw.get("oled_title") or oled_t)),
             "oled_subtitle": clean_oled_text(str(raw.get("oled_subtitle") or oled_s)),
         }
     except Exception:
-        return {"summary": fallback_msg, "oled_title": oled_t, "oled_subtitle": oled_s}
+        return {"top_3": top_3[:3], "summary": fallback_msg, "oled_title": oled_t, "oled_subtitle": oled_s}
+
+
+async def extract_job_alerts_with_ai(
+    mail_items: list[dict[str, Any]], settings: Settings
+) -> list[dict[str, Any]]:
+    """Turn raw internship/job mail items into structured Role, Company, Location & Apply Link cards."""
+    job_kw = ("intern", "job", "role", "opening", "hiring", "developer", "data science", "analyst", "engineer", "career", "indeed", "hirist", "linkedin", "unstop")
+    job_mails = [
+        m for m in mail_items
+        if not is_security_mail(str(m.get("sender", "")), str(m.get("subject", "")), str(m.get("summary", "")))
+        and any(k in f"{m.get('sender','')} {m.get('subject','')} {m.get('summary','')}".lower() for k in job_kw)
+    ]
+    if not job_mails:
+        return []
+
+    def _fallback_url(company: str, role: str, sender: str) -> str:
+        from urllib.parse import quote_plus
+        q = quote_plus(f"{company} {role}".strip() or sender)
+        if "indeed" in sender.lower():
+            return f"https://in.indeed.com/jobs?q={q}"
+        if "hirist" in sender.lower():
+            return f"https://www.hirist.tech/search/{q}"
+        return f"https://www.google.com/search?q={q}+apply"
+
+    if settings.effective_llm_key:
+        compact = [
+            {
+                "account": m.get("account_label"),
+                "sender": str(m.get("sender", "")).split("<")[0].strip(),
+                "subject": m.get("subject"),
+                "detail": m.get("summary"),
+                "received_at": m.get("received_at"),
+            }
+            for m in job_mails[:8]
+        ]
+        system = (
+            "Extract distinct job/internship openings from these emails.\n"
+            "Deduplicate identical listings. Return JSON key 'jobs' = array of objects with exact keys:\n"
+            "- company: string (specific hiring company if stated, else platform like 'Indeed Alert')\n"
+            "- role: string (e.g. 'Data Science Intern')\n"
+            "- location: string (e.g. 'Remote', 'Mumbai', or 'Not specified')\n"
+            "- apply_url: direct URL if present in text else ''\n"
+            "- source_account: string ('MAIN' or 'SECOND')"
+        )
+        try:
+            raw = await _chat_json(system, json.dumps(compact), settings)
+            jobs = []
+            for j in (raw.get("jobs") or [])[:8]:
+                comp = str(j.get("company") or "Hiring Alert").strip()[:60]
+                role = str(j.get("role") or "Open Role").strip()[:80]
+                loc = str(j.get("location") or "Check listing").strip()[:40]
+                url = str(j.get("apply_url") or "").strip()
+                if not url.startswith("http"):
+                    url = _fallback_url(comp, role, comp)
+                jobs.append({
+                    "company": comp,
+                    "role": role,
+                    "location": loc,
+                    "apply_url": url,
+                    "source_account": str(j.get("source_account") or "MAIN"),
+                })
+            if jobs:
+                return jobs
+        except Exception:
+            pass
+
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in job_mails[:6]:
+        sender = str(m.get("sender") or "Job Alert").split("<")[0].strip()
+        txt = str(m.get("summary") or m.get("subject") or "Job Opening").strip()
+        key_norm = f"{sender.lower()}:{txt[:30].lower()}"
+        if key_norm in seen:
+            continue
+        seen.add(key_norm)
+        loc = "Remote" if "remote" in txt.lower() else ("Mumbai" if "mumbai" in txt.lower() else "India / Check link")
+        out.append({
+            "company": sender[:50],
+            "role": txt[:80],
+            "location": loc,
+            "apply_url": _fallback_url(sender, txt[:40], sender),
+            "source_account": str(m.get("account_label") or "MAIN"),
+        })
+    return out
 
 
 async def summarize_inbox_with_ai(

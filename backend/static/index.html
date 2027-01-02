@@ -162,9 +162,10 @@
 
     <div class="card">
       <div class="card-hd">
-        <span>Daily Brief (8 AM &amp; 9:30 PM)</span>
+        <span>Daily Brief <span id="briefAgo" class="muted" style="text-transform:none;font-weight:400"></span></span>
         <span><button class="sm" id="briefBtn">Refresh</button></span>
       </div>
+      <div id="top3Box" style="margin-bottom:8px"></div>
       <div id="briefBox" class="muted">Auto-updates at 08:00 &amp; 21:30 IST, or tap Refresh anytime.</div>
     </div>
 
@@ -206,7 +207,7 @@
 
     <div class="card">
       <div class="card-hd">
-        <span>Inbox Summary <span id="draftsBadge"></span></span>
+        <span>Inbox Summary <span id="draftsBadge"></span> <span id="mailAgo" class="muted" style="text-transform:none;font-weight:400"></span></span>
         <button class="sm" id="syncMail">Refresh</button>
       </div>
       <div id="mailSummaryBox" style="font-size:14px;line-height:1.45;margin-bottom:8px"></div>
@@ -223,7 +224,7 @@
 
     <div class="card" id="radarCard" style="display:none">
       <div class="card-hd">
-        <span>Mumbai Airport Sky</span>
+        <span>Mumbai Airport Sky <span id="radarAgo" class="muted" style="text-transform:none;font-weight:400"></span></span>
         <button class="sm" id="refreshRadar">Scan</button>
       </div>
       <div id="radarSvgBox" style="margin-bottom:8px"></div>
@@ -249,7 +250,47 @@
     </div>
   </section>
 
-  <!-- TAB 2: STOCKS -->
+  <!-- TAB 2: JOBS & INTERNSHIPS -->
+  <section class="view" id="view-jobs">
+    <div class="card">
+      <div class="card-hd">
+        <span>Internship Tracker</span>
+        <span id="internCount" class="muted">0 active</span>
+      </div>
+      <div id="internList" class="muted">No internships tracked yet</div>
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
+        <div class="muted" style="margin-bottom:6px">Add Internship / Application</div>
+        <div class="row">
+          <input id="intComp" placeholder="Company" maxlength="60">
+          <input id="intRole" placeholder="Role (e.g. Data Science)" maxlength="90">
+        </div>
+        <div class="row mt8">
+          <select id="intStatus">
+            <option value="saved">Saved</option>
+            <option value="applied">Applied</option>
+            <option value="interview">Interview</option>
+            <option value="offer">Offer</option>
+          </select>
+          <input id="intDead" type="date" title="Deadline">
+          <input id="intFollow" type="date" title="Follow-up date">
+        </div>
+        <div class="row mt8">
+          <input id="intUrl" placeholder="Apply URL (optional)" maxlength="250">
+          <button class="sm primary" id="addIntBtn" style="flex:0 0 74px;padding:9px 8px">Add</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <span>Job Alerts from Mail</span>
+        <button class="sm" id="syncJobsMail">Refresh Mail</button>
+      </div>
+      <div id="jobAlertsBox" class="muted">No parsed job alerts yet</div>
+    </div>
+  </section>
+
+  <!-- TAB 3: STOCKS -->
   <section class="view" id="view-stocks">
     <div class="card">
       <div class="card-hd">
@@ -347,6 +388,7 @@
   <nav class="tabbar">
     <div class="tabbar-inner">
       <button class="on" data-view="home">Home</button>
+      <button data-view="jobs">Jobs</button>
       <button data-view="stocks">Stocks</button>
       <button data-view="settings">Settings</button>
     </div>
@@ -364,6 +406,25 @@
     const hdrs = () => ({ 'Content-Type': 'application/json', 'X-Nova-Key': getKey() });
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const mmss = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    const fmtAgo = ts => {
+      if (!ts) return '';
+      const mins = Math.max(0, Math.floor((Date.now() / 1000 - ts) / 60));
+      const d = new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return mins < 1 ? `just now · ${d}` : (mins < 60 ? `${mins}m ago · ${d}` : `${Math.floor(mins / 60)}h ago · ${d}`);
+    };
+    const fmtEvTime = (startTs, endTs) => {
+      const now = new Date();
+      const s = new Date(startTs * 1000);
+      const hm = s.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      if (startTs * 1000 <= Date.now() && endTs * 1000 > Date.now()) {
+        return `Happening now · ends ${new Date(endTs * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      }
+      const todayKey = now.toDateString();
+      const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toDateString();
+      if (s.toDateString() === todayKey) return `Today, ${hm}`;
+      if (s.toDateString() === tom) return `Tomorrow, ${hm}`;
+      return `${s.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${hm}`;
+    };
 
     async function api(path, opts = {}) {
       const res = await fetch(path, { ...opts, headers: { ...hdrs(), ...(opts.headers || {}) } });
@@ -486,11 +547,35 @@
 
     $('syncCal').onclick = () => api('/api/calendar/sync', { method: 'POST' }).then(refresh);
     $('syncMail').onclick = () => api('/api/gmail/sync', { method: 'POST' }).then(refresh);
+    $('syncJobsMail').onclick = () => api('/api/gmail/sync', { method: 'POST' }).then(refresh);
     $('scanFollowups').onclick = () => api('/api/followups/scan', { method: 'POST' }).then(refresh);
     $('runSignals').onclick = () => api('/api/signals/run', { method: 'POST' }).then(refresh);
     $('clearSignals').onclick = () => api('/api/signals/clear', { method: 'POST' }).then(refresh);
     $('refreshRadar').onclick = () => api('/api/radar/refresh', { method: 'POST' }).then(refresh);
     $('briefBtn').onclick = () => { $('briefBtn').disabled = true; api('/api/brief', { method: 'POST' }).then(r => { if (r.display) paintDisplay(r.display); refresh(); }).finally(() => { $('briefBtn').disabled = false; }); };
+
+    $('addIntBtn').onclick = () => {
+      const company = $('intComp').value.trim(), role = $('intRole').value.trim();
+      if (!company || !role) return;
+      api('/api/internships', {
+        method: 'POST',
+        body: JSON.stringify({
+          company, role, status: $('intStatus').value,
+          deadline: $('intDead').value, follow_up_date: $('intFollow').value,
+          apply_url: $('intUrl').value.trim()
+        })
+      }).then(() => {
+        $('intComp').value = ''; $('intRole').value = ''; $('intUrl').value = '';
+        $('intDead').value = ''; $('intFollow').value = '';
+        refresh();
+      });
+    };
+    window.setIntStatus = (id, st) => api(`/api/internships/${id}`, { method: 'PATCH', body: JSON.stringify({ status: st }) }).then(refresh);
+    window.delInternship = id => api(`/api/internships/${id}`, { method: 'DELETE' }).then(refresh);
+    window.trackJobAlert = (company, role, url) => api('/api/internships', {
+      method: 'POST',
+      body: JSON.stringify({ company, role, status: 'saved', apply_url: url || '' })
+    }).then(() => { document.querySelector('.tabbar button[data-view="jobs"]').click(); refresh(); });
     $('toggleNumbersBtn').onclick = () => { showRawNumbers = !showRawNumbers; $('toggleNumbersBtn').textContent = showRawNumbers ? 'Simple Words' : 'Show Numbers'; if (S) renderStocks(S); };
     $('toggleRadarCard').onclick = () => { showRadarForce = !showRadarForce; if (S) render(S); };
     $('toggleCalCard').onclick = () => { showCalForce = !showCalForce; if (S) render(S); };
@@ -654,15 +739,20 @@
       S = s; syncedAt = Date.now();
       $('dot').classList.add('on');
       $('clock').textContent = s.local_time;
-      const wTxt = s.weather && s.weather.temp_c != null ? `${s.weather.temp_c}°C ${s.weather.condition || ''}` : `${s.stats.focus_minutes}m focused today`;
+      const wAgo = s.weather && s.weather.updated_at ? ` · ${fmtAgo(s.weather.updated_at)}` : '';
+      const wTxt = s.weather && s.weather.temp_c != null ? `${s.weather.temp_c}°C ${s.weather.condition || ''}${wAgo}` : `${s.stats.focus_minutes}m focused today`;
       $('hdrSub').textContent = wTxt;
       $('focusMeta').textContent = `${s.stats.focus_minutes}m · ${s.stats.streak_days}d streak`;
 
       paintDisplay(s.display);
       setActiveScreenBtn(s.screen_override || 'auto');
 
-      if (s.bedside_brief && s.bedside_brief.summary) {
-        $('briefBox').textContent = s.bedside_brief.summary;
+      if (s.bedside_brief) {
+        const b = s.bedside_brief;
+        $('briefAgo').textContent = b.updated_at ? fmtAgo(b.updated_at) : '';
+        const t3 = Array.isArray(b.top_3) ? b.top_3 : [];
+        $('top3Box').innerHTML = t3.length ? `<div style="background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px"><div style="font-size:11px;font-weight:700;color:var(--acc);letter-spacing:.06em;margin-bottom:4px">TOP 3 TODAY</div>${t3.map((x, i) => `<div>${i + 1}. ${esc(x)}</div>`).join('')}</div>` : '';
+        if (b.summary) { $('briefBox').className = ''; $('briefBox').textContent = b.summary; }
       }
 
       const f = s.focus;
@@ -684,22 +774,25 @@
           </div>
         </div>`).join('') : '';
 
-      $('calCard').style.display = (s.next_event || showCalForce) ? '' : 'none';
-      if (s.next_event) {
-        const hm = new Date(s.next_event.start_ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        $('calBox').innerHTML = `<div class="item-top"><b>${esc(s.next_event.title)}</b><span class="muted">${hm}</span></div>`;
+      const hasFutureEv = s.next_event && Number(s.next_event.end_ts) * 1000 > Date.now();
+      $('calCard').style.display = (hasFutureEv || showCalForce) ? '' : 'none';
+      if (hasFutureEv) {
+        const whenTxt = fmtEvTime(s.next_event.start_ts, s.next_event.end_ts);
+        $('calBox').innerHTML = `<div class="item-top" style="align-items:flex-start"><b style="word-break:break-word;flex:1">${esc(s.next_event.title)}</b><span class="muted" style="white-space:nowrap">${esc(whenTxt)}</span></div>`;
       } else {
         $('calBox').innerHTML = '<div class="muted">No upcoming events</div>';
       }
 
       $('draftsBadge').innerHTML = s.ready_drafts_count ? `<span class="pill acc">${s.ready_drafts_count} drafts</span>` : '';
+      $('mailAgo').textContent = (s.mail_ai && s.mail_ai.updated_at) ? fmtAgo(s.mail_ai.updated_at) : '';
       $('mailSummaryBox').textContent = (s.mail_ai && s.mail_ai.summary) ? s.mail_ai.summary : '';
       const mail = s.mail_items || [];
-      $('mailBox').innerHTML = mail.length ? mail.slice(0, 4).map(m => `
-        <div class="item">
+      $('mailBox').innerHTML = mail.length ? mail.slice(0, 5).map(m => {
+        const isSec = /password|reset|otp|security|verify/i.test(`${m.sender} ${m.subject} ${m.summary}`);
+        return `<div class="item">
           <div class="item-top">
             <b>${esc(m.sender.split('<')[0].trim() || m.account_label)}</b>
-            <span class="pill ${m.is_high_priority ? 'err' : ''}">${esc(m.account_label)}</span>
+            <span>${isSec ? '<span class="pill err">SECURITY CHECK</span> ' : ''}<span class="pill ${m.is_high_priority && !isSec ? 'warn' : ''}">${esc(m.account_label)}</span></span>
           </div>
           <div class="muted" style="margin-top:3px">${esc(m.summary || m.subject)}</div>
           ${m.draft_status === 'ready' && m.draft_body ? `
@@ -708,7 +801,39 @@
               <button class="sm" onclick='copyText(${JSON.stringify(m.draft_body)}, this)'>Copy Draft</button>
               <button class="sm" onclick='dismissDraft(${JSON.stringify(m.message_id)})'>Dismiss</button>
             </div>` : ''}
-        </div>`).join('') : '<div class="muted">Inbox looks quiet</div>';
+        </div>`;
+      }).join('') : '<div class="muted">Inbox looks quiet</div>';
+
+      const ints = s.internships || [];
+      $('internCount').textContent = `${ints.filter(i => i.status !== 'rejected').length} active`;
+      $('internList').innerHTML = ints.length ? ints.map(i => `
+        <div class="item">
+          <div class="item-top">
+            <span><b>${esc(i.company)}</b> &middot; ${esc(i.role)}</span>
+            <button class="sm" onclick="delInternship(${i.id})">&times;</button>
+          </div>
+          <div class="row mt8" style="align-items:center">
+            <select style="padding:5px 8px;font-size:12px" onchange="setIntStatus(${i.id}, this.value)">
+              ${['saved','applied','interview','offer','rejected'].map(st => `<option value="${st}" ${i.status===st?'selected':''}>${st.toUpperCase()}</option>`).join('')}
+            </select>
+            <span class="muted" style="font-size:12px">${i.deadline ? 'Due: ' + esc(i.deadline) : ''}${i.follow_up_date ? (i.deadline ? ' · ' : '') + 'Follow-up: ' + esc(i.follow_up_date) : ''}</span>
+            ${i.apply_url ? `<a href="${esc(i.apply_url)}" target="_blank" rel="noopener" style="flex:0 0 auto;color:var(--acc);font-size:12px;text-decoration:none">Link &nearr;</a>` : ''}
+          </div>
+        </div>`).join('') : '<div class="muted">No internships tracked yet — add below or track from Job Alerts.</div>';
+
+      const jalerts = s.job_alerts || [];
+      $('jobAlertsBox').innerHTML = jalerts.length ? jalerts.map(j => `
+        <div class="item">
+          <div class="item-top">
+            <b>${esc(j.role)}</b>
+            <span class="pill">${esc(j.source_account || 'MAIL')}</span>
+          </div>
+          <div class="muted" style="margin-top:2px">${esc(j.company)} &middot; ${esc(j.location)}</div>
+          <div class="row mt8">
+            <a href="${esc(j.apply_url)}" target="_blank" rel="noopener" style="color:var(--acc);font-size:13px;text-decoration:none">Open / Apply &nearr;</a>
+            <button class="sm primary" style="flex:0 0 88px" onclick='trackJobAlert(${JSON.stringify(j.company)}, ${JSON.stringify(j.role)}, ${JSON.stringify(j.apply_url)})'>+ Track</button>
+          </div>
+        </div>`).join('') : '<div class="muted">No job alerts extracted yet — tap Refresh Mail above.</div>';
 
       const fu = s.follow_ups || [];
       $('followupCard').style.display = fu.length ? '' : 'none';
@@ -720,6 +845,7 @@
 
       const planes = (s.radar && s.radar.planes) || [];
       $('radarCard').style.display = (planes.length || showRadarForce) ? '' : 'none';
+      $('radarAgo').textContent = (s.radar && s.radar.updated_at) ? fmtAgo(s.radar.updated_at) : '';
       $('radarSvgBox').innerHTML = (s.radar && s.radar.map) ? renderRadarSvg(s.radar.map) : '';
       $('radarBox').innerHTML = planes.length ? planes.map(p => `
         <div class="item"><div class="item-top"><b>${esc(p.call)} &middot; ${esc(p.type_label || p.type || 'Aircraft')}</b><span class="pill">${esc(p.vert || '')}</span></div><div class="muted">${esc(p.hint || '')}</div></div>`).join('') : '<div class="muted">No planes nearby</div>';

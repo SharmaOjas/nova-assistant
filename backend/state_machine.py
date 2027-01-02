@@ -241,7 +241,7 @@ def _render_screen_override(
             vert = str(p.get("vert") or "FLYING").upper()
             vert_short = "DESC" if vert.startswith("DESC") else ("CLIMB" if vert.startswith("CLIMB") else "LEVEL")
             title = f"{p.get('call', 'FLIGHT')} {ac_word} {vert_short}"
-            sub = str(p.get("hint") or f"{vert} OVER MUMBAI").upper()
+            sub = str(p.get("oled_hint") or p.get("hint") or f"{vert} OVER MUMBAI").upper()
         else:
             title = "MUMBAI SKY CLEAR"
             sub = "HOME + VABB RUNWAYS"

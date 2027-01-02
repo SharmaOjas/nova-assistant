@@ -106,6 +106,26 @@ class StockRuleRequest(BaseModel):
     plan: str = Field(default="custom", pattern="^(jan|lt|custom)$")
 
 
+class InternshipCreateRequest(BaseModel):
+    company: str = Field(min_length=1, max_length=80)
+    role: str = Field(min_length=1, max_length=120)
+    status: str = Field(default="saved", pattern="^(saved|applied|interview|offer|rejected)$")
+    deadline: str = Field(default="", max_length=20)
+    follow_up_date: str = Field(default="", max_length=20)
+    apply_url: str = Field(default="", max_length=300)
+    notes: str = Field(default="", max_length=300)
+
+
+class InternshipUpdateRequest(BaseModel):
+    company: str | None = Field(default=None, max_length=80)
+    role: str | None = Field(default=None, max_length=120)
+    status: str | None = Field(default=None, pattern="^(saved|applied|interview|offer|rejected)$")
+    deadline: str | None = Field(default=None, max_length=20)
+    follow_up_date: str | None = Field(default=None, max_length=20)
+    apply_url: str | None = Field(default=None, max_length=300)
+    notes: str | None = Field(default=None, max_length=300)
+
+
 class HealthSyncRequest(BaseModel):
     steps: int | None = Field(default=None, ge=0, le=200000)
     sleep_minutes: int | None = Field(default=None, ge=0, le=1440)
@@ -259,6 +279,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "active_alerts": db.get_active_alerts(min_priority=0, now_ts=now_ts),
             "mail_items": db.list_mail_items(limit=12),
             "mail_ai": db.get_setting("mail_ai_digest"),
+            "job_alerts": (db.get_setting("job_alerts") or {}).get("items", []),
+            "internships": db.list_internships(limit=50),
             "ready_drafts_count": db.count_ready_drafts(),
             "follow_ups": db.list_follow_ups(status="open", limit=15),
             "captured_items": db.list_captured_items(limit=20),
@@ -439,10 +461,12 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         brief = await generate_bedside_brief(
             weather=db.get_setting("latest_weather"),
             next_event=db.get_next_calendar_event(now_ts),
-            mail_items=db.list_mail_items(limit=6),
+            mail_items=db.list_mail_items(limit=8),
             tasks=db.list_captured_items(limit=10),
             ai_stocks=(db.get_setting("stock_quotes") or {}).get("ai_digest"),
             settings=settings,
+            mail_ai=db.get_setting("mail_ai_digest"),
+            internships=db.list_internships(limit=15),
         )
         brief["updated_at"] = now_ts
         db.set_setting("bedside_brief", brief, now_ts)
@@ -452,6 +476,34 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             now_ts,
         )
         return {"brief": brief, "display": compute_display_state(db, settings, now_ts)}
+
+    @app.get("/api/internships", dependencies=[Depends(require_nova_key)])
+    def list_internships_api() -> dict[str, Any]:
+        return {"items": db.list_internships()}
+
+    @app.post("/api/internships", dependencies=[Depends(require_nova_key)])
+    def create_internship_api(body: InternshipCreateRequest) -> dict[str, Any]:
+        item = db.add_internship(
+            company=body.company,
+            role=body.role,
+            status=body.status,
+            deadline=body.deadline,
+            follow_up_date=body.follow_up_date,
+            apply_url=body.apply_url,
+            notes=body.notes,
+        )
+        return {"item": item}
+
+    @app.patch("/api/internships/{item_id}", dependencies=[Depends(require_nova_key)])
+    def update_internship_api(item_id: int, body: InternshipUpdateRequest) -> dict[str, Any]:
+        item = db.update_internship(item_id, body.model_dump(exclude_none=True))
+        if not item:
+            raise HTTPException(status_code=404, detail="Internship not found")
+        return {"item": item}
+
+    @app.delete("/api/internships/{item_id}", dependencies=[Depends(require_nova_key)])
+    def delete_internship_api(item_id: int) -> dict[str, Any]:
+        return {"deleted": db.delete_internship(item_id)}
 
     @app.post("/api/stocks/rules", dependencies=[Depends(require_nova_key)])
     async def add_stock_rule(body: StockRuleRequest) -> dict[str, Any]:
