@@ -82,6 +82,7 @@ CAPTURE_TOOLS = [
 
 
 _LAST_LLM_ERROR: str = ""
+_CACHED_GROQ_MODEL: str = ""
 
 
 def get_last_llm_error() -> str:
@@ -105,10 +106,10 @@ def _openai_endpoint(provider: str) -> str:
 
 
 async def _chat_json(system: str, user: str, settings: Settings) -> dict[str, Any]:
-    global _LAST_LLM_ERROR
+    global _LAST_LLM_ERROR, _CACHED_GROQ_MODEL
     key = settings.effective_llm_key
     provider = settings.effective_llm_provider
-    model = _default_model(provider, settings)
+    model = _cached = _CACHED_GROQ_MODEL if (provider == "groq" and _CACHED_GROQ_MODEL) else _default_model(provider, settings)
 
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
@@ -135,26 +136,65 @@ async def _chat_json(system: str, user: str, settings: Settings) -> dict[str, An
                 assert last_exc is not None
                 raise last_exc
 
-            res = await client.post(
-                _openai_endpoint(provider),
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={
-                    "model": model,
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.2,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                },
-            )
-            res.raise_for_status()
-            content = res.json()["choices"][0]["message"]["content"].strip()
-            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-            _LAST_LLM_ERROR = ""
-            return json.loads(content)
+            candidates = [model]
+            if provider == "groq":
+                candidates += ["llama-3.1-8b-instant", "openai/gpt-oss-120b", "qwen/qwen3-32b"]
+            tried: set[str] = set()
+            last_res: httpx.Response | None = None
+
+            while candidates:
+                m_try = candidates.pop(0)
+                if m_try in tried:
+                    continue
+                tried.add(m_try)
+                res = await client.post(
+                    _openai_endpoint(provider),
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json={
+                        "model": m_try,
+                        "response_format": {"type": "json_object"},
+                        "temperature": 0.2,
+                        "messages": [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": user},
+                        ],
+                    },
+                )
+                last_res = res
+                if res.status_code == 404 and provider == "groq" and len(tried) == 1:
+                    # Dynamically discover active Groq models if default 404s
+                    try:
+                        mres = await client.get(
+                            "https://api.groq.com/openai/v1/models",
+                            headers={"Authorization": f"Bearer {key}"},
+                            timeout=6.0,
+                        )
+                        if mres.status_code == 200:
+                            live_ids = [
+                                str(x.get("id"))
+                                for x in (mres.json().get("data") or [])
+                                if x.get("id") and not any(bad in str(x.get("id")).lower() for bad in ("whisper", "guard", "tts", "prompt"))
+                            ]
+                            candidates = live_ids[:4] + candidates
+                    except Exception:
+                        pass
+                    continue
+                if res.status_code == 404:
+                    continue
+                if res.status_code >= 400:
+                    raise RuntimeError(f"HTTP {res.status_code} ({m_try}): {res.text[:140]}")
+                content = res.json()["choices"][0]["message"]["content"].strip()
+                content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+                _LAST_LLM_ERROR = ""
+                if provider == "groq":
+                    _CACHED_GROQ_MODEL = m_try
+                return json.loads(content)
+
+            if last_res is not None:
+                raise RuntimeError(f"HTTP {last_res.status_code}: {last_res.text[:160]}")
+            raise RuntimeError("No LLM models available")
     except Exception as exc:
-        _LAST_LLM_ERROR = f"{provider}/{model}: {type(exc).__name__} {str(exc)[:120]}"
+        _LAST_LLM_ERROR = f"{provider}/{model}: {type(exc).__name__} {str(exc)[:160]}"
         raise
 
 
