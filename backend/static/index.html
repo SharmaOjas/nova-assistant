@@ -206,10 +206,11 @@
 
     <div class="card">
       <div class="card-hd">
-        <span>Inbox Highlights <span id="draftsBadge"></span></span>
+        <span>Inbox Summary <span id="draftsBadge"></span></span>
         <button class="sm" id="syncMail">Refresh</button>
       </div>
-      <div id="mailBox" class="muted">Tap Refresh to check unread mail</div>
+      <div id="mailSummaryBox" style="font-size:14px;line-height:1.45;margin-bottom:8px"></div>
+      <div id="mailBox" class="muted">Tap Refresh to summarize unread mail</div>
     </div>
 
     <div class="card" id="followupCard" style="display:none">
@@ -692,15 +693,15 @@
       }
 
       $('draftsBadge').innerHTML = s.ready_drafts_count ? `<span class="pill acc">${s.ready_drafts_count} drafts</span>` : '';
+      $('mailSummaryBox').textContent = (s.mail_ai && s.mail_ai.summary) ? s.mail_ai.summary : '';
       const mail = s.mail_items || [];
-      $('mailBox').innerHTML = mail.length ? mail.map(m => `
+      $('mailBox').innerHTML = mail.length ? mail.slice(0, 4).map(m => `
         <div class="item">
           <div class="item-top">
-            <b>${esc(m.subject)}</b>
+            <b>${esc(m.sender.split('<')[0].trim() || m.account_label)}</b>
             <span class="pill ${m.is_high_priority ? 'err' : ''}">${esc(m.account_label)}</span>
           </div>
-          <div class="muted">${esc(m.sender)}</div>
-          <div style="margin-top:3px;font-size:13px">${esc(m.summary)}</div>
+          <div class="muted" style="margin-top:3px">${esc(m.summary || m.subject)}</div>
           ${m.draft_status === 'ready' && m.draft_body ? `
             <div class="draft-box">${esc(m.draft_body)}</div>
             <div class="row mt8">

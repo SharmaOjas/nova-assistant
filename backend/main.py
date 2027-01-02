@@ -258,6 +258,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "next_event": db.get_next_calendar_event(now_ts),
             "active_alerts": db.get_active_alerts(min_priority=0, now_ts=now_ts),
             "mail_items": db.list_mail_items(limit=12),
+            "mail_ai": db.get_setting("mail_ai_digest"),
             "ready_drafts_count": db.count_ready_drafts(),
             "follow_ups": db.list_follow_ups(status="open", limit=15),
             "captured_items": db.list_captured_items(limit=20),
@@ -390,7 +391,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 await run_stock_alerts(db, settings, now_ts=now_ts)
         elif screen == "radar":
             await fetch_nearby_flights(db, settings)
-        elif screen == "mail" and not db.list_mail_items(limit=1):
+        elif screen == "mail" and (not db.list_mail_items(limit=1) or not db.get_setting("mail_ai_digest")):
             await sync_gmail_triage(db, settings)
 
         if screen == "auto":

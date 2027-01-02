@@ -14,7 +14,7 @@ import httpx
 
 from backend.config import Settings
 from backend.db import Database
-from backend.llm import analyze_sent_followup, score_incoming_email
+from backend.llm import analyze_sent_followup, score_incoming_email, summarize_inbox_with_ai
 from backend.state_machine import clean_oled_text
 
 GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -104,6 +104,7 @@ async def _sync_gmail_via_apps_script(db: Database, settings: Settings, now_ts: 
 
     labels = ["MAIN", "SECOND"]
     processed = 0
+    accounts_meta: list[dict[str, Any]] = []
     try:
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
             for idx, url in enumerate(urls):
@@ -115,6 +116,13 @@ async def _sync_gmail_via_apps_script(db: Database, settings: Settings, now_ts: 
                 ai = data.get("ai") or {}
                 ai_items = ai.get("items") or []
                 ai_t = int(ai.get("t") or data.get("t") or now_ts)
+                accounts_meta.append({
+                    "account": label,
+                    "unread": unread,
+                    "ai_sum": ai.get("sum") or "",
+                    "latest_from": data.get("from") or "",
+                    "latest_subj": data.get("subj") or "",
+                })
 
                 if ai_items:
                     for k, it in enumerate(ai_items[:3]):
@@ -167,8 +175,11 @@ async def _sync_gmail_via_apps_script(db: Database, settings: Settings, now_ts: 
                     )
                     processed += 1
 
+        mail_ai = await summarize_inbox_with_ai(accounts_meta, db.list_mail_items(limit=6), settings)
+        mail_ai["updated_at"] = now_ts
+        db.set_setting("mail_ai_digest", mail_ai, now_ts)
         db.record_job_run("gmail_sync", "ok", None, now_ts + settings.gmail_sync_interval_minutes * 60, now_ts)
-        return {"status": "ok", "source": "apps_script", "processed": processed, "drafts_created": 0}
+        return {"status": "ok", "source": "apps_script", "processed": processed, "drafts_created": 0, "mail_ai": mail_ai}
     except Exception as exc:
         db.record_job_run("gmail_sync", "error", str(exc), now_ts + settings.gmail_sync_interval_minutes * 60, now_ts)
         return {"status": "error", "error": str(exc)}

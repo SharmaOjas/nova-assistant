@@ -150,16 +150,21 @@ def _render_screen_override(
 
     if screen == "mail":
         ready = db.count_ready_drafts()
-        mails = db.list_mail_items(limit=1)
+        mail_ai = db.get_setting("mail_ai_digest")
+        mails = db.list_mail_items(limit=4)
         if ready > 0:
             title = f"{ready} DRAFTS READY"
-            sub = mails[0]["subject"] if mails else "CHECK GMAIL DRAFTS"
+            sub = str(mail_ai.get("oled_sub")) if isinstance(mail_ai, dict) and mail_ai.get("oled_sub") else "CHECK GMAIL DRAFTS"
+        elif isinstance(mail_ai, dict) and mail_ai.get("oled_title"):
+            title = str(mail_ai["oled_title"])
+            sub = str(mail_ai.get("oled_sub") or "NO URGENT MAIL")
         elif mails:
-            title = mails[0]["sender"].split("<")[0].strip() or "INBOX"
-            sub = mails[0]["subject"]
+            cnt = len(mails)
+            title = f"{cnt} MAIL IN INBOX"
+            sub = mails[0]["summary"] if mails[0].get("summary") else "NO URGENT ACTION"
         else:
             title = "INBOX CLEAR"
-            sub = "NO TRIAGED MAIL"
+            sub = "NO UNREAD MAIL"
         return {
             "mode": "mail",
             "mood": "neutral",

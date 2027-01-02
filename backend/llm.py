@@ -104,19 +104,26 @@ async def _chat_json(system: str, user: str, settings: Settings) -> dict[str, An
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         if provider == "gemini":
-            res = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                json={
-                    "systemInstruction": {"parts": [{"text": system}]},
-                    "contents": [{"role": "user", "parts": [{"text": user}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                },
-            )
-            res.raise_for_status()
-            text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
-            return json.loads(text)
+            last_exc: Exception | None = None
+            for gmodel in list(dict.fromkeys([model, "gemini-2.0-flash", "gemini-flash-latest"])):
+                try:
+                    res = await client.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{gmodel}:generateContent",
+                        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                        json={
+                            "systemInstruction": {"parts": [{"text": system}]},
+                            "contents": [{"role": "user", "parts": [{"text": user}]}],
+                            "generationConfig": {"responseMimeType": "application/json"},
+                        },
+                    )
+                    res.raise_for_status()
+                    text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+                    return json.loads(text)
+                except Exception as exc:
+                    last_exc = exc
+            assert last_exc is not None
+            raise last_exc
 
         res = await client.post(
             _openai_endpoint(provider),
@@ -471,3 +478,69 @@ async def generate_bedside_brief(
         }
     except Exception:
         return {"summary": fallback_msg, "oled_title": oled_t, "oled_subtitle": oled_s}
+
+
+async def summarize_inbox_with_ai(
+    accounts_meta: list[dict[str, Any]],
+    mail_items: list[dict[str, Any]],
+    settings: Settings,
+) -> dict[str, Any]:
+    """Turn raw subjects/senders across Main & Second into one plain-English summary."""
+    total_unread = sum(int(a.get("unread") or 0) for a in accounts_meta)
+    important = [m for m in mail_items if m.get("is_high_priority")]
+    notes = [str(a.get("ai_sum") or "").strip() for a in accounts_meta if a.get("ai_sum")]
+    senders = list(dict.fromkeys(
+        str(m.get("sender") or "").split("<")[0].strip() for m in mail_items if m.get("sender")
+    ))[:3]
+
+    if important:
+        top = important[0]
+        who = str(top.get("sender") or "Mail").split("<")[0].strip()[:14]
+        fb_title = clean_oled_text(f"{len(important)} IMPORTANT MAIL")
+        fb_sub = clean_oled_text(f"{who}: {top.get('subject', '')}".upper())
+        fb_sum = " ".join(filter(None, notes)) or f"Important email from {who}: {top.get('subject', '')}."
+    elif total_unread > 0 or mail_items:
+        cnt = total_unread or len(mail_items)
+        fb_title = clean_oled_text(f"{cnt} MAIL · ALL QUIET")
+        fb_sub = clean_oled_text(("FROM " + ", ".join(senders)).upper() if senders else "NO URGENT REPLIES")
+        fb_sum = " | ".join(notes) if notes else (
+            f"{cnt} unread today ({', '.join(senders)}). Nothing urgent needs a reply."
+        )
+    else:
+        fb_title = "INBOX CLEAR"
+        fb_sub = "NO UNREAD MAIL"
+        fb_sum = "Your inboxes are clear with no unread emails needing attention."
+
+    if not settings.effective_llm_key or (not accounts_meta and not mail_items):
+        return {"oled_title": fb_title, "oled_sub": fb_sub, "summary": fb_sum}
+
+    payload = {
+        "accounts": accounts_meta,
+        "recent_items": [
+            {
+                "account": m.get("account_label"),
+                "from": str(m.get("sender") or "").split("<")[0].strip(),
+                "subject": m.get("subject"),
+                "note": m.get("summary"),
+                "urgent": bool(m.get("is_high_priority")),
+            }
+            for m in mail_items[:6]
+        ],
+    }
+    system = (
+        "You summarize a user's unread emails across accounts for both a phone screen and a tiny 21-char OLED.\n"
+        "NEVER leave cut-off half-words like 'Intern r' — write clean complete short phrases!\n"
+        "Return exact JSON:\n"
+        "- oled_title: <=21 ASCII chars uppercase, e.g. '4 MAIL · ALL QUIET' or '1 IMPORTANT: PRIYA'\n"
+        "- oled_sub: <=21 ASCII chars uppercase, complete phrase telling what they are (e.g. 'JOBS & ORDER ALERTS' or 'REPLY NEEDED TODAY')\n"
+        "- summary: 1-2 crystal-clear plain sentences explaining what is in the inbox across accounts and whether anything needs action."
+    )
+    try:
+        raw = await _chat_json(system, json.dumps(payload), settings)
+        return {
+            "oled_title": clean_oled_text(str(raw.get("oled_title") or fb_title)),
+            "oled_sub": clean_oled_text(str(raw.get("oled_sub") or fb_sub)),
+            "summary": str(raw.get("summary") or fb_sum).strip()[:360],
+        }
+    except Exception:
+        return {"oled_title": fb_title, "oled_sub": fb_sub, "summary": fb_sum}
