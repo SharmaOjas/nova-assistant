@@ -291,8 +291,13 @@ def test_stock_uses_previous_close_and_capture_remember_task(tmp_path):
     assert "APPR" in rdisp["subtitle"]
 
     # Verify security mail detection, internship tracker CRUD, and Top-3 brief consistency
-    from backend.llm import generate_bedside_brief, is_security_mail
+    from backend.llm import extract_job_alerts_with_ai, generate_bedside_brief, is_security_mail
     assert is_security_mail("hirist.com", "Password reset request") is True
+    assert is_security_mail("Hirist", "Password changed successfully") is True
+    assert asyncio.run(extract_job_alerts_with_ai(
+        [{"account_label": "MAIN", "sender": "Hirist", "subject": "Password changed successfully", "summary": "Password changed successfully"}],
+        settings,
+    )) == []
     db.add_internship(company="Optimspace", role="Data Science Intern", status="saved", deadline="2027-01-05", follow_up_date="2027-01-04", now_ts=market_ts)
     ints = db.list_internships()
     assert len(ints) == 1 and ints[0]["company"] == "Optimspace"

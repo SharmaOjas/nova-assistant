@@ -199,8 +199,8 @@ async def _chat_json(system: str, user: str, settings: Settings) -> dict[str, An
 
 
 SECURITY_KEYWORDS = (
-    "password reset", "reset password", "reset your password", "otp",
-    "verification code", "login attempt", "security alert", "unauthorized", "2fa",
+    "password", "reset password", "password changed", "otp",
+    "verification code", "login attempt", "sign-in", "security alert", "unauthorized", "2fa",
 )
 
 
